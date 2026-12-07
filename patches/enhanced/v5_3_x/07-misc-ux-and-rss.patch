@@ -1,0 +1,50 @@
+diff --git a/src/base/rss/rss_autodownloadrule.cpp b/src/base/rss/rss_autodownloadrule.cpp
+--- a/src/base/rss/rss_autodownloadrule.cpp
++++ b/src/base/rss/rss_autodownloadrule.cpp
+@@ -40,6 +40,7 @@
+ #include <QString>
+ #include <QStringList>
+ 
++#include "base/bittorrent/session.h"
+ #include "base/global.h"
+ #include "base/path.h"
+ #include "base/preferences.h"
+@@ -461,7 +462,12 @@ AutoDownloadRule &AutoDownloadRule::operator=(const AutoDownloadRule &other)
+ 
+ QJsonObject AutoDownloadRule::toJsonObject() const
+ {
+-    const BitTorrent::AddTorrentParams &addTorrentParams = m_dataPtr->addTorrentParams;
++    BitTorrent::AddTorrentParams addTorrentParams = m_dataPtr->addTorrentParams;
++
++    if (feedURLs().size() == 0 && addTorrentParams.savePath.isEmpty()) {
++        const auto *session = BitTorrent::Session::instance();
++        addTorrentParams.savePath = session->savePath();
++    }
+ 
+     return {{S_ENABLED, isEnabled()}
+         , {S_PRIORITY, priority()}
+diff --git a/src/gui/transferlistsortmodel.cpp b/src/gui/transferlistsortmodel.cpp
+--- a/src/gui/transferlistsortmodel.cpp
++++ b/src/gui/transferlistsortmodel.cpp
+@@ -33,6 +33,7 @@
+ #include <QtVersionChecks>
+ #include <QDateTime>
+ 
++#include "base/global.h"
+ #include "base/bittorrent/infohash.h"
+ #include "base/bittorrent/torrent.h"
+ #include "transferlistmodel.h"
+diff --git a/src/webui/www/private/views/log.html b/src/webui/www/private/views/log.html
+--- a/src/webui/www/private/views/log.html
++++ b/src/webui/www/private/views/log.html
+@@ -216,8 +216,8 @@
+                 }
+             });
+ 
+-            tableInfo["main"].instance.setup("logMessageTableDiv", "logMessageTableFixedHeaderDiv", logTableContextMenu);
+-            tableInfo["peer"].instance.setup("logPeerTableDiv", "logPeerTableFixedHeaderDiv", logTableContextMenu);
++            tableInfo["main"].instance.setup("logMessageTableDiv", "logMessageTableFixedHeaderDiv", logTableContextMenu, true);
++            tableInfo["peer"].instance.setup("logPeerTableDiv", "logPeerTableFixedHeaderDiv", logTableContextMenu, true);
+ 
+             MUI.Panels.instances.LogPanel.contentEl.style.height = "100%";
+ 
