@@ -1,0 +1,47 @@
+name: Verify Enhanced patch modules
+
+on:
+  push:
+    branches:
+      - maintenance/modular-enhancements
+    paths:
+      - 'patches/enhanced/v5_3_x/**'
+      - '.github/workflows/verify-enhancement-patches.yml'
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: Official qBittorrent ref (branch, tag or commit SHA) to test against
+        required: false
+        default: 'f3cfbccd42dc07e7aa174b525f6d6dfd2d0595a0'
+
+permissions:
+  contents: read
+
+jobs:
+  apply-patches:
+    runs-on: ubuntu-latest
+    env:
+      BASE_REF: ${{ inputs.base_ref || 'f3cfbccd42dc07e7aa174b525f6d6dfd2d0595a0' }}
+    steps:
+      - name: Checkout module archive
+        uses: actions/checkout@v4
+
+      - name: Clone official qBittorrent
+        run: |
+          git clone --filter=blob:none https://github.com/qbittorrent/qBittorrent.git /tmp/qbittorrent
+          git -C /tmp/qbittorrent checkout "$BASE_REF"
+
+      - name: Check and apply modules in order
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd /tmp/qbittorrent
+          for patch in "$GITHUB_WORKSPACE"/patches/enhanced/v5_3_x/*.patch; do
+            echo "::group::$(basename "$patch")"
+            git apply --check "$patch"
+            git apply "$patch"
+            echo "Applied $(basename "$patch")"
+            echo "::endgroup::"
+          done
+          git diff --check
+          echo "All Enhanced modules applied cleanly to $BASE_REF."
