@@ -1,0 +1,1352 @@
+diff --git a/src/gui/aboutdialog.cpp b/src/gui/aboutdialog.cpp
+--- a/src/gui/aboutdialog.cpp
++++ b/src/gui/aboutdialog.cpp
+@@ -37,6 +37,7 @@
+ #include "base/utils/misc.h"
+ #include "base/version.h"
+ #include "ui_aboutdialog.h"
++#include "dialoggeometry.h"
+ #include "uithememanager.h"
+ #include "utils.h"
+ 
+@@ -51,12 +52,11 @@ using namespace Qt::Literals::StringLiterals;
+ AboutDialog::AboutDialog(QWidget *parent)
+     : QDialog(parent)
+     , m_ui {new Ui::AboutDialog}
+-    , m_storeDialogSize {SETTINGS_KEY(u"Size"_s)}
+ {
+     m_ui->setupUi(this);
+ 
+     // Title
+-    m_ui->labelName->setText(QStringLiteral("<b><h2>qBittorrent " QBT_VERSION " (%1-bit)</h2></b>").arg(QT_POINTER_SIZE * 8));
++    m_ui->labelName->setText(QStringLiteral("<b><h2>qBittorrent Enhanced Edition " QBT_VERSION " (%1-bit)</h2></b>").arg(QT_POINTER_SIZE * 8));
+ 
+     m_ui->logo->setPixmap(UIThemeManager::instance()->getScaledPixmap(u"qbittorrent-tray"_s, 32));
+ 
+@@ -69,14 +69,18 @@ AboutDialog::AboutDialog(QWidget *parent)
+         u"<tr><td>%3</td><td><a href=\"https://www.qbittorrent.org\">https://www.qbittorrent.org</a></td></tr>"
+         u"<tr><td>%4</td><td><a href=\"https://forum.qbittorrent.org\">https://forum.qbittorrent.org</a></td></tr>"
+         u"<tr><td>%5</td><td><a href=\"https://bugs.qbittorrent.org\">https://bugs.qbittorrent.org</a></td></tr>"
++        u"<tr><td>%6</td><td><a href=\"https://github.com/c0re100/qBittorrent-Enhanced-Edition\">GitHub Repo</a></td></tr>"
++        u"<tr><td>%7</td><td><a href=\"https://t.me/loli_make_the_world_great_again\">Husky</a></td></tr>"
+         u"</table>"
+         u"</p>"_s
+         .arg(tr("An advanced BitTorrent client programmed in C++, based on Qt toolkit and libtorrent-rasterbar.")
+                 .replace(u"C++"_s, u"C\u2060+\u2060+"_s) // make C++ non-breaking
+             , tr("Copyright %1 2006-2026 The qBittorrent project").arg(C_COPYRIGHT)
+             , tr("Home Page:")
+             , tr("Forum:")
+-            , tr("Bug Tracker:"));
++            , tr("Bug Tracker:")
++            , tr("Enhanced Edition:")
++            , tr("Maintainer:"));
+     m_ui->labelAbout->setText(aboutText);
+ 
+     m_ui->labelMascot->setPixmap(Utils::Gui::scaledPixmap(Path(u":/icons/mascot.png"_s)));
+@@ -144,15 +148,13 @@ AboutDialog::AboutDialog(QWidget *parent)
+                                      "The database is licensed under the Creative Commons Attribution 4.0 International License"));
+     m_ui->labelDBIP->setText(DBIPText);
+ 
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
+-    else
++    if (!DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"Size"_s)))
+         adjustSize();
+ }
+ 
+ AboutDialog::~AboutDialog()
+ {
+-    m_storeDialogSize = size();
++    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
+     delete m_ui;
+ }
+ 
+diff --git a/src/gui/aboutdialog.h b/src/gui/aboutdialog.h
+--- a/src/gui/aboutdialog.h
++++ b/src/gui/aboutdialog.h
+@@ -30,8 +30,6 @@
+ 
+ #include <QDialog>
+ 
+-#include "base/settingvalue.h"
+-
+ namespace Ui
+ {
+     class AboutDialog;
+@@ -50,5 +48,4 @@ class AboutDialog final : public QDialog
+     void copyVersionsToClipboard() const;
+ 
+     Ui::AboutDialog *m_ui = nullptr;
+-    SettingValue<QSize> m_storeDialogSize;
+ };
+diff --git a/src/gui/addnewtorrentdialog.cpp b/src/gui/addnewtorrentdialog.cpp
+--- a/src/gui/addnewtorrentdialog.cpp
++++ b/src/gui/addnewtorrentdialog.cpp
+@@ -67,6 +67,7 @@
+ #include "base/utils/fs.h"
+ #include "base/utils/misc.h"
+ #include "base/utils/string.h"
++#include "dialoggeometry.h"
+ #include "filterpatternformatmenu.h"
+ #include "lineedit.h"
+ #include "torrenttagsdialog.h"
+@@ -173,9 +174,10 @@ AddNewTorrentDialog::AddNewTorrentDialog(const BitTorrent::TorrentDescriptor &to
+     : QDialog(parent)
+     , m_ui {new Ui::AddNewTorrentDialog}
+     , m_filterLine {new LineEdit(this)}
+-    , m_storeDialogSize {SETTINGS_KEY(u"DialogSize"_s)}
+     , m_storeDefaultCategory {SETTINGS_KEY(u"DefaultCategory"_s)}
+     , m_storeRememberLastSavePath {SETTINGS_KEY(u"RememberLastSavePath"_s)}
++    , m_storeLastStopCondition {SETTINGS_KEY(u"LastStopCondition"_s)}
++    , m_storeLastStartTorrent {SETTINGS_KEY(u"LastStartTorrentState"_s)}
+     , m_storeTreeHeaderState {u"GUI/Qt6/" SETTINGS_KEY(u"TreeHeaderState"_s)}
+     , m_storeSplitterState {u"GUI/Qt6/" SETTINGS_KEY(u"SplitterState"_s)}
+     , m_storeFilterPatternFormat {u"GUI/" SETTINGS_KEY(u"FilterPatternFormat"_s)}
+@@ -218,6 +220,17 @@ AddNewTorrentDialog::AddNewTorrentDialog(const BitTorrent::TorrentDescriptor &to
+         m_filterLine->selectAll();
+     });
+ 
++    // When displayed as a top-level window (no parent), promote it to a normal
++    // `Qt::Window` BEFORE restoring the saved geometry. Doing this after restoring
++    // (as it was historically done by the caller) re-applies the native OS frame on
++    // top of the already-restored position, shifting the dialog by the frame inset
++    // (title bar + left border) on every open. That shift is then re-saved, so the
++    // position drifts down/right and compounds each time. Restoring against the final
++    // window type keeps the saved position exact (like the About dialog, which never
++    // changes its window flags). See GUIAddTorrentManager::processTorrent().
++    if (!this->parent())
++        setWindowFlags(Qt::Window);
++
+     loadState();
+ 
+     if (const QByteArray state = m_storeTreeHeaderState; !state.isEmpty())
+@@ -241,6 +254,16 @@ AddNewTorrentDialog::AddNewTorrentDialog(const BitTorrent::TorrentDescriptor &to
+         m_ui->stopConditionLabel->setEnabled(checked);
+         m_ui->stopConditionComboBox->setEnabled(checked);
+     });
++    // Persist the remembered stop condition the moment the user *actively picks* it from
++    // the dropdown. QComboBox::activated only fires on user interaction -- it does NOT fire
++    // for programmatic setCurrentIndex() calls (e.g. setCurrentContext() initialisation and
++    // the updateMetadata() reset to "None" once metadata arrives). Relying on it (instead of
++    // persisting in saveState()) keeps updateMetadata()'s transient reset from clobbering the
++    // user's remembered preference with "None" for the next dialog.
++    connect(m_ui->stopConditionComboBox, &QComboBox::activated, this, [this](const int)
++    {
++        m_storeLastStopCondition = static_cast<int>(m_ui->stopConditionComboBox->currentData().value<BitTorrent::Torrent::StopCondition>());
++    });
+     connect(m_ui->contentLayoutComboBox, &QComboBox::currentIndexChanged, this, &AddNewTorrentDialog::contentLayoutChanged);
+     connect(m_ui->categoryComboBox, &QComboBox::currentIndexChanged, this, &AddNewTorrentDialog::categoryChanged);
+     connect(m_ui->tagsEditButton, &QAbstractButton::clicked, this, [this]
+@@ -263,6 +286,13 @@ AddNewTorrentDialog::AddNewTorrentDialog(const BitTorrent::TorrentDescriptor &to
+         settings()->storeValue(KEY_SAVEPATHHISTORY, settings()->loadValue<QStringList>(KEY_SAVEPATHHISTORY).mid(0, length));
+     });
+ 
++    // Pin the torrent-options pane's width when the dialog is resized.
++    // QSplitter's default spreads extra width across both panes, so the
++    // splitter drifts as the dialog widens; stretch (0, 1) sends all width
++    // changes to the content pane instead.
++    m_ui->splitter->setStretchFactor(0, 0);
++    m_ui->splitter->setStretchFactor(1, 1);
++
+     setCurrentContext(std::make_shared<Context>(Context {torrentDescr, inParams}));
+ }
+ 
+@@ -278,8 +308,7 @@ bool AddNewTorrentDialog::isDoNotDeleteTorrentChecked() const
+ 
+ void AddNewTorrentDialog::loadState()
+ {
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
++    m_geometryRestored = DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"DialogSize"_s));
+ 
+     m_ui->splitter->restoreState(m_storeSplitterState);
+ }
+@@ -293,12 +322,23 @@ void AddNewTorrentDialog::saveState()
+     const BitTorrent::TorrentDescriptor &torrentDescr = m_currentContext->torrentDescr;
+     const bool hasMetadata = torrentDescr.info().has_value();
+ 
+-    m_storeDialogSize = size();
++    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
++    // NOTE: m_storeLastStopCondition is intentionally NOT persisted here from the combo's
++    // transient value. It is updated via the stopConditionComboBox::activated signal (user
++    // pick), so the updateMetadata() reset-to-"None" cannot overwrite the user's preference.
++    // The "Start torrent" checkbox has no user-only signal, so it is persisted here (on
++    // dialog close); it is only READ back when persistence is enabled in Options.
++    m_storeLastStartTorrent = m_ui->startTorrentCheckBox->isChecked();
+     m_storeSplitterState = m_ui->splitter->saveState();
+     if (hasMetadata)
+         m_storeTreeHeaderState = m_ui->contentTreeView->header()->saveState();
+ }
+ 
++bool AddNewTorrentDialog::hasRestoredGeometry() const
++{
++    return m_geometryRestored;
++}
++
+ void AddNewTorrentDialog::showEvent(QShowEvent *event)
+ {
+     QDialog::showEvent(event);
+@@ -329,7 +369,20 @@ void AddNewTorrentDialog::setCurrentContext(const std::shared_ptr<Context> conte
+ 
+     m_ui->comboTMM->setCurrentIndex(addTorrentParams.useAutoTMM.value_or(!session->isAutoTMMDisabledByDefault()) ? 1 : 0);
+     m_ui->addToQueueTopCheckBox->setChecked(addTorrentParams.addToQueueTop.value_or(session->isAddTorrentToQueueTop()));
+-    m_ui->startTorrentCheckBox->setChecked(!addTorrentParams.addStopped.value_or(session->isAddTorrentStopped()));
++
++    // Default of the "Start torrent" checkbox. Precedence:
++    //  1. explicit per-torrent addStopped (caller intent for this torrent only);
++    //  2. the remembered value, if the user enabled persistence in Options;
++    //  3. the global "Do not start the download automatically" preference.
++    const bool rememberStartTorrent = Preferences::instance()->isAddNewTorrentDialogStartTorrentPersistent();
++    bool startTorrentDefault;
++    if (addTorrentParams.addStopped.has_value())
++        startTorrentDefault = !(*addTorrentParams.addStopped);
++    else if (rememberStartTorrent)
++        startTorrentDefault = m_storeLastStartTorrent.get(!session->isAddTorrentStopped());
++    else
++        startTorrentDefault = !session->isAddTorrentStopped();
++    m_ui->startTorrentCheckBox->setChecked(startTorrentDefault);
+     m_ui->stopConditionLabel->setEnabled(m_ui->startTorrentCheckBox->isChecked());
+     m_ui->stopConditionComboBox->setEnabled(m_ui->startTorrentCheckBox->isChecked());
+     m_ui->contentLayoutComboBox->setCurrentIndex(
+@@ -373,15 +426,25 @@ void AddNewTorrentDialog::setCurrentContext(const std::shared_ptr<Context> conte
+         m_ui->stopConditionComboBox->removeItem(m_ui->stopConditionComboBox->findData(QVariant::fromValue(BitTorrent::Torrent::StopCondition::MetadataReceived)));
+     else
+         m_ui->stopConditionComboBox->insertItem(1, tr("Metadata received"), QVariant::fromValue(BitTorrent::Torrent::StopCondition::MetadataReceived));
+-    const auto stopCondition = addTorrentParams.stopCondition.value_or(session->torrentStopCondition());
++    const auto stopCondition = addTorrentParams.stopCondition.value_or(
++            static_cast<BitTorrent::Torrent::StopCondition>(m_storeLastStopCondition.get(static_cast<int>(session->torrentStopCondition()))));
+     if (hasMetadata && (stopCondition == BitTorrent::Torrent::StopCondition::MetadataReceived))
+     {
+-        m_ui->startTorrentCheckBox->setChecked(false);
++        // Stop condition "Metadata received" is already satisfied once metadata is present,
++        // so it no longer applies and the item is removed. When "Start torrent" persistence
++        // is enabled, leave the checkbox as the user last had it; otherwise force it off so
++        // the torrent is added stopped (upstream behavior).
++        if (!Preferences::instance()->isAddNewTorrentDialogStartTorrentPersistent())
++            m_ui->startTorrentCheckBox->setChecked(false);
+         m_ui->stopConditionComboBox->setCurrentIndex(m_ui->stopConditionComboBox->findData(QVariant::fromValue(BitTorrent::Torrent::StopCondition::None)));
+     }
+     else
+     {
+-        m_ui->startTorrentCheckBox->setChecked(!addTorrentParams.addStopped.value_or(session->isAddTorrentStopped()));
++        // In non-persistent mode, restore the checkbox from the global default here (it may
++        // have been changed by the special-case above on a previous context). In persistent
++        // mode the checkbox was already set from the remembered value / explicit addStopped.
++        if (!Preferences::instance()->isAddNewTorrentDialogStartTorrentPersistent())
++            m_ui->startTorrentCheckBox->setChecked(!addTorrentParams.addStopped.value_or(session->isAddTorrentStopped()));
+         m_ui->stopConditionComboBox->setCurrentIndex(m_ui->stopConditionComboBox->findData(QVariant::fromValue(stopCondition)));
+     }
+ 
+@@ -759,7 +822,10 @@ void AddNewTorrentDialog::updateMetadata(const BitTorrent::TorrentInfo &metadata
+     if (const auto stopCondition = m_ui->stopConditionComboBox->currentData().value<BitTorrent::Torrent::StopCondition>()
+             ; stopCondition == BitTorrent::Torrent::StopCondition::MetadataReceived)
+     {
+-        m_ui->startTorrentCheckBox->setChecked(false);
++        // Only force "Start torrent" off here when persistence is disabled, so the automated
++        // metadata action cannot override the user's kept checkbox state between dialogs.
++        if (!Preferences::instance()->isAddNewTorrentDialogStartTorrentPersistent())
++            m_ui->startTorrentCheckBox->setChecked(false);
+ 
+         const auto index = m_ui->stopConditionComboBox->currentIndex();
+         m_ui->stopConditionComboBox->setCurrentIndex(m_ui->stopConditionComboBox->findData(
+diff --git a/src/gui/addnewtorrentdialog.h b/src/gui/addnewtorrentdialog.h
+--- a/src/gui/addnewtorrentdialog.h
++++ b/src/gui/addnewtorrentdialog.h
+@@ -64,6 +64,10 @@ class AddNewTorrentDialog final : public QDialog
+     bool isDoNotDeleteTorrentChecked() const;
+     void updateMetadata(const BitTorrent::TorrentInfo &metadata);
+ 
++    // Returns true if a previously saved window geometry was restored, so that
++    // the caller knows not to re-center the dialog.
++    bool hasRestoredGeometry() const;
++
+ signals:
+     void torrentAccepted(const BitTorrent::TorrentDescriptor &torrentDescriptor, const BitTorrent::AddTorrentParams &addTorrentParams);
+     void torrentRejected(const BitTorrent::TorrentDescriptor &torrentDescriptor);
+@@ -108,9 +112,18 @@ private slots:
+ 
+     std::shared_ptr<Context> m_currentContext;
+ 
+-    SettingValue<QSize> m_storeDialogSize;
++    bool m_geometryRestored = false;
+     SettingValue<QString> m_storeDefaultCategory;
+     SettingValue<bool> m_storeRememberLastSavePath;
++    // Stored as `int` (the underlying value of `Torrent::StopCondition`) rather than the
++    // enum itself so the header can keep its lightweight forward-declaration of `Torrent`:
++    // a nested enum like `Torrent::StopCondition` requires the complete type, which this
++    // header deliberately avoids pulling in. Cast at the two boundary points in the .cpp.
++    SettingValue<int> m_storeLastStopCondition;
++    // Remembered "Start torrent" checkbox state, used only when the user enables
++    // "Remember the Start torrent checkbox state between add-torrent dialogs"
++    // (Preferences -> Downloads). Seeded from the global add-stopped preference.
++    SettingValue<bool> m_storeLastStartTorrent;
+     SettingValue<QByteArray> m_storeTreeHeaderState;
+     SettingValue<QByteArray> m_storeSplitterState;
+     SettingValue<FilterPatternFormat> m_storeFilterPatternFormat;
+diff --git a/src/gui/cookiesdialog.cpp b/src/gui/cookiesdialog.cpp
+--- a/src/gui/cookiesdialog.cpp
++++ b/src/gui/cookiesdialog.cpp
+@@ -33,6 +33,7 @@
+ #include "base/global.h"
+ #include "base/net/downloadmanager.h"
+ #include "cookiesmodel.h"
++#include "dialoggeometry.h"
+ #include "ui_cookiesdialog.h"
+ #include "uithememanager.h"
+ #include "utils.h"
+@@ -43,7 +44,6 @@ CookiesDialog::CookiesDialog(QWidget *parent)
+     : QDialog(parent)
+     , m_ui(new Ui::CookiesDialog)
+     , m_cookiesModel(new CookiesModel(Net::DownloadManager::instance()->allCookies(), this))
+-    , m_storeDialogSize(SETTINGS_KEY(u"Size"_s))
+     , m_storeViewState("GUI/Qt6/" SETTINGS_KEY(u"ViewState"_s))
+ {
+     m_ui->setupUi(this);
+@@ -68,15 +68,14 @@ CookiesDialog::CookiesDialog(QWidget *parent)
+             , (QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows));
+     }
+ 
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
++    DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"Size"_s));
+ 
+     m_ui->treeView->header()->restoreState(m_storeViewState);
+ }
+ 
+ CookiesDialog::~CookiesDialog()
+ {
+-    m_storeDialogSize = size();
++    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
+     m_storeViewState = m_ui->treeView->header()->saveState();
+     delete m_ui;
+ }
+diff --git a/src/gui/cookiesdialog.h b/src/gui/cookiesdialog.h
+--- a/src/gui/cookiesdialog.h
++++ b/src/gui/cookiesdialog.h
+@@ -59,6 +59,5 @@ private slots:
+     Ui::CookiesDialog *m_ui = nullptr;
+     CookiesModel *m_cookiesModel = nullptr;
+ 
+-    SettingValue<QSize> m_storeDialogSize;
+     SettingValue<QByteArray> m_storeViewState;
+ };
+diff --git a/src/gui/dialoggeometry.cpp b/src/gui/dialoggeometry.cpp
+new file mode 100644
+--- /dev/null
++++ b/src/gui/dialoggeometry.cpp
+@@ -0,0 +1,141 @@
++/*
++ * Bittorrent Client using Qt and libtorrent.
++ * Copyright (C) 2026  Art Clark (ArtClark)
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License
++ * as published by the Free Software Foundation; either version 2
++ * of the License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++ *
++ * In addition, as a special exception, the copyright holders give permission to
++ * link this program with the OpenSSL project's "OpenSSL" library (or with
++ * modified versions of it that use the same license as the "OpenSSL" library),
++ * and distribute the linked executables. You must obey the GNU General Public
++ * License in all respects for all of the code used other than "OpenSSL".  If you
++ * modify file(s), you may extend this exception to your version of the file(s),
++ * but you are not obligated to do so. If you do not wish to do so, delete this
++ * exception statement from your version.
++ */
++
++#include "dialoggeometry.h"
++
++#include <QByteArray>
++#include <QSize>
++#include <QWidget>
++
++#include "base/settingsstorage.h"
++
++namespace DialogGeometry
++{
++    namespace
++    {
++        SettingsStorage *settings()
++        {
++            return SettingsStorage::instance();
++        }
++
++        // ===================================================================
++        // Cross-DPI guard.
++        //
++        // QWidget::saveGeometry() persists the client rect (qwidget.cpp:7421),
++        // and restoreGeometry() feeds that same rect straight back into
++        // setGeometry() (qwidget.cpp:7629); the frame rect it also stores is
++        // read back and then never used. That round trip is lossless only as
++        // long as the window keeps the same scale. The invisible borders are
++        // part of the position the OS applies, so a rect measured at one
++        // devicePixelRatio and re-applied at another comes back offset, and the
++        // offset is written into the settings file again on the next close. The
++        // dialog then sits a few logical pixels further off on every
++        // open/close, linearly, without ever settling.
++        //
++        // Qt does try to catch the related case of a changed screen, at
++        // qwidget.cpp:7561-7564, but it compares screen *widths*. Moving from a
++        // 1280-logical-pixel screen at 150% to a 1366-logical-pixel screen at
++        // 100% is a width ratio of 1.067, comfortably inside the 0.8-1.25
++        // window it accepts, while the ratio that actually carries the error
++        // is 1.5. So the check passes and the walk starts.
++        //
++        // We therefore record the scale a stored geometry was measured at and
++        // refuse to re-apply it at a different one. On a mismatch we fall
++        // through to the size-only handling below: the remembered size is still
++        // good, the remembered position is not, and save() records the new
++        // scale, so the very next open is an ordinary one. A geometry stored
++        // before this key existed reads back as -1 and counts as a mismatch,
++        // which gives every existing user one clean reset rather than a dialog
++        // that walks forever.
++        // ===================================================================
++
++        // Kept as hundredths of a ratio so the value survives an INI round-trip
++        // without depending on QVariant's double formatting.
++        int scaleOf(QWidget *dlg)
++        {
++            return qRound(dlg->devicePixelRatioF() * 100.0);
++        }
++
++        QString scaleKey(const QString &geometryKey)
++        {
++            return geometryKey + QStringLiteral("Ratio");
++        }
++
++    }
++
++    bool restore(QWidget *dlg, const QString &geometryKey, const QString &legacySizeKey)
++    {
++        // loadValue<QByteArray>() coalesces any leftover value of a different type
++        // under this key (SettingsStorage guards the conversion) into an empty
++        // array, and restoreGeometry() returns false for malformed blobs. Only when
++        // both pass do we treat the stored geometry as effective; on any failure we
++        // fall through to the legacy size-only value below.
++        const QByteArray geometry = settings()->loadValue<QByteArray>(geometryKey);
++
++        // See the cross-DPI guard above. A stored geometry only describes a
++        // position that still means something if the scale it was measured at is
++        // the scale we are about to restore it at. scaleOf() reads the widget's
++        // screen, which before the first show is the primary one - the same
++        // screen restoreGeometry() will clamp the rect onto, so this asks the
++        // question that actually matters.
++        const int storedScale = settings()->loadValue<int>(scaleKey(geometryKey), -1);
++        const int currentScale = scaleOf(dlg);
++        const bool scaleMatches = (storedScale == currentScale);
++
++        if (!geometry.isEmpty() && scaleMatches)
++        {
++            if (dlg->restoreGeometry(geometry))
++                return true;
++        }
++
++        // Backward compatibility with the previous size-only handling: keep the remembered
++        // size (but not the position, which was never persisted before). Once a full
++        // geometry has been saved, this legacy key is no longer written or consulted and
++        // remains in the settings file as an inert orphan entry (harmless - every read is
++        // type-guarded by SettingsStorage; a future cleanup may remove it).
++        if (!legacySizeKey.isEmpty())
++        {
++            const QSize legacySize = settings()->loadValue<QSize>(legacySizeKey);
++            if (legacySize.isValid())
++            {
++                dlg->resize(legacySize);
++                return true;
++            }
++        }
++
++        return false;
++    }
++
++    void save(QWidget *dlg, const QString &geometryKey)
++    {
++        settings()->storeValue(geometryKey, dlg->saveGeometry());
++        // Recorded next to the geometry it describes; restore() refuses to
++        // re-apply the position when this no longer matches the current scale.
++        settings()->storeValue(scaleKey(geometryKey), scaleOf(dlg));
++    }
++}
+diff --git a/src/gui/dialoggeometry.h b/src/gui/dialoggeometry.h
+new file mode 100644
+--- /dev/null
++++ b/src/gui/dialoggeometry.h
+@@ -0,0 +1,53 @@
++/*
++ * Bittorrent Client using Qt and libtorrent.
++ * Copyright (C) 2026  Art Clark (ArtClark)
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License
++ * as published by the Free Software Foundation; either version 2
++ * of the License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++ *
++ * In addition, as a special exception, the copyright holders give permission to
++ * link this program with the OpenSSL project's "OpenSSL" library (or with
++ * modified versions of it that use the same license as the "OpenSSL" library),
++ * and distribute the linked executables. You must obey the GNU General Public
++ * License in all respects for all of the code used other than "OpenSSL".  If you
++ * modify file(s), you may extend this exception to your version of the file(s),
++ * but you are not obligated to do so. If you do not wish to do so, delete this
++ * exception statement from your version.
++ */
++
++#pragma once
++
++#include <QString>
++
++class QSize;
++class QWidget;
++// Helper functions to persist a dialog's geometry (position + size) across sessions.
++// Unlike the historical size-only handling, this stores the full geometry so that
++// a dialog keeps both its size and its position on screen.
++namespace DialogGeometry
++{
++    // Restores a previously saved geometry. The stored `QByteArray` (using `QWidget::saveGeometry()`)
++    // includes both the size and the position, and `QWidget::restoreGeometry()` clamps the dialog
++    // back to a visible screen if it was saved on a now-unavailable monitor.
++    //
++    // `legacySizeKey` provides backward compatibility: dialogs that historically only stored their
++    // size (as a `QSize`) and not their position will keep that remembered size on first run after
++    // the upgrade, before a full geometry has been saved.
++    //
++    // Returns true if a geometry (or the legacy size) was successfully applied.
++    bool restore(QWidget *dlg, const QString &geometryKey, const QString &legacySizeKey = {});
++
++    // Saves the current geometry (position + size) of the dialog.
++    void save(QWidget *dlg, const QString &geometryKey);
++}
+diff --git a/src/gui/downloadfromurldialog.cpp b/src/gui/downloadfromurldialog.cpp
+--- a/src/gui/downloadfromurldialog.cpp
++++ b/src/gui/downloadfromurldialog.cpp
+@@ -38,7 +38,9 @@
+ #include <QStringList>
+ #include <QStringView>
+ 
++#include "base/global.h"
+ #include "base/net/downloadmanager.h"
++#include "dialoggeometry.h"
+ #include "ui_downloadfromurldialog.h"
+ #include "utils.h"
+ 
+@@ -61,7 +63,6 @@ namespace
+ DownloadFromURLDialog::DownloadFromURLDialog(QWidget *parent)
+     : QDialog(parent)
+     , m_ui(new Ui::DownloadFromURLDialog)
+-    , m_storeDialogSize(SETTINGS_KEY(u"Size"_s))
+ {
+     m_ui->setupUi(this);
+ 
+@@ -97,13 +98,12 @@ DownloadFromURLDialog::DownloadFromURLDialog(QWidget *parent)
+         m_ui->buttonBox->setFocus();
+     }
+ 
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
++    DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"Size"_s));
+ }
+ 
+ DownloadFromURLDialog::~DownloadFromURLDialog()
+ {
+-    m_storeDialogSize = size();
++    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
+     delete m_ui;
+ }
+ 
+diff --git a/src/gui/downloadfromurldialog.h b/src/gui/downloadfromurldialog.h
+--- a/src/gui/downloadfromurldialog.h
++++ b/src/gui/downloadfromurldialog.h
+@@ -30,8 +30,6 @@
+ 
+ #include <QDialog>
+ 
+-#include "base/settingvalue.h"
+-
+ namespace Ui
+ {
+     class DownloadFromURLDialog;
+@@ -56,5 +54,4 @@ private slots:
+     void keyPressEvent(QKeyEvent *event) override;
+ 
+     Ui::DownloadFromURLDialog *m_ui = nullptr;
+-    SettingValue<QSize> m_storeDialogSize;
+ };
+diff --git a/src/gui/guiaddtorrentmanager.cpp b/src/gui/guiaddtorrentmanager.cpp
+--- a/src/gui/guiaddtorrentmanager.cpp
++++ b/src/gui/guiaddtorrentmanager.cpp
+@@ -262,8 +262,11 @@ bool GUIAddTorrentManager::processTorrent(const QString &source
+     auto *dlg = new AddNewTorrentDialog(torrentDescr, params, (attached ? app()->mainWindow() : nullptr));
+     // Qt::Window is required to avoid showing only two dialog on top (see #12852).
+     // Also improves the general convenience of adding multiple torrents.
+-    if (!attached)
+-        dlg->setWindowFlags(Qt::Window);
++    // NOTE: The `Qt::Window` flag is now set inside the dialog's constructor, before
++    // its geometry is restored. Applying it here (after construction) would make the
++    // OS window frame get re-applied on top of the restored position, causing the
++    // dialog to drift down/right on every open (unlike the About dialog which never
++    // changes its window flags).
+ 
+     dlg->setAttribute(Qt::WA_DeleteOnClose);
+     m_dialogs[infoHash] = dlg;
+@@ -287,7 +290,8 @@ bool GUIAddTorrentManager::processTorrent(const QString &source
+         m_dialogs.remove(infoHash);
+     });
+ 
+-    adjustDialogGeometry(dlg, app()->mainWindow());
++    if (!dlg->hasRestoredGeometry())
++        adjustDialogGeometry(dlg, app()->mainWindow());
+     dlg->show();
+ 
+     return true;
+diff --git a/src/gui/ipsubnetwhitelistoptionsdialog.cpp b/src/gui/ipsubnetwhitelistoptionsdialog.cpp
+--- a/src/gui/ipsubnetwhitelistoptionsdialog.cpp
++++ b/src/gui/ipsubnetwhitelistoptionsdialog.cpp
+@@ -35,6 +35,7 @@
+ #include "base/global.h"
+ #include "base/preferences.h"
+ #include "base/utils/net.h"
++#include "dialoggeometry.h"
+ #include "ui_ipsubnetwhitelistoptionsdialog.h"
+ #include "utils.h"
+ 
+@@ -43,7 +44,6 @@
+ IPSubnetWhitelistOptionsDialog::IPSubnetWhitelistOptionsDialog(QWidget *parent)
+     : QDialog(parent)
+     , m_ui(new Ui::IPSubnetWhitelistOptionsDialog)
+-    , m_storeDialogSize(SETTINGS_KEY(u"Size"_s))
+ {
+     m_ui->setupUi(this);
+ 
+@@ -62,13 +62,12 @@ IPSubnetWhitelistOptionsDialog::IPSubnetWhitelistOptionsDialog(QWidget *parent)
+     m_ui->whitelistedIPSubnetList->sortByColumn(0, Qt::AscendingOrder);
+     m_ui->buttonWhitelistIPSubnet->setEnabled(false);
+ 
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
++    DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"Size"_s));
+ }
+ 
+ IPSubnetWhitelistOptionsDialog::~IPSubnetWhitelistOptionsDialog()
+ {
+-    m_storeDialogSize = size();
++    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
+     delete m_ui;
+ }
+ 
+diff --git a/src/gui/ipsubnetwhitelistoptionsdialog.h b/src/gui/ipsubnetwhitelistoptionsdialog.h
+--- a/src/gui/ipsubnetwhitelistoptionsdialog.h
++++ b/src/gui/ipsubnetwhitelistoptionsdialog.h
+@@ -30,8 +30,6 @@
+ 
+ #include <QDialog>
+ 
+-#include "base/settingvalue.h"
+-
+ class QSortFilterProxyModel;
+ class QStringListModel;
+ 
+@@ -57,7 +55,6 @@ private slots:
+ 
+ private:
+     Ui::IPSubnetWhitelistOptionsDialog *m_ui = nullptr;
+-    SettingValue<QSize> m_storeDialogSize;
+ 
+     QStringListModel *m_model = nullptr;
+     QSortFilterProxyModel *m_sortFilter = nullptr;
+diff --git a/src/gui/previewselectdialog.cpp b/src/gui/previewselectdialog.cpp
+--- a/src/gui/previewselectdialog.cpp
++++ b/src/gui/previewselectdialog.cpp
+@@ -38,10 +38,12 @@
+ #include <QShowEvent>
+ #include <QStandardItemModel>
+ 
++#include "base/global.h"
+ #include "base/bittorrent/torrent.h"
+ #include "base/preferences.h"
+ #include "base/utils/fs.h"
+ #include "base/utils/misc.h"
++#include "dialoggeometry.h"
+ #include "previewlistdelegate.h"
+ #include "ui_previewselectdialog.h"
+ #include "utils.h"
+@@ -57,7 +59,6 @@ PreviewSelectDialog::PreviewSelectDialog(QWidget *parent, const BitTorrent::Torr
+     : QDialog(parent)
+     , m_ui {new Ui::PreviewSelectDialog}
+     , m_torrent {torrent}
+-    , m_storeDialogSize {SETTINGS_KEY(u"Size"_s)}
+     , m_storeTreeHeaderState {u"GUI/Qt6/" SETTINGS_KEY(u"HeaderState"_s)}
+ {
+     m_ui->setupUi(this);
+@@ -174,17 +175,16 @@ void PreviewSelectDialog::displayColumnHeaderMenu()
+ 
+ void PreviewSelectDialog::saveWindowState()
+ {
+-    // Persist dialog size
+-    m_storeDialogSize = size();
++    // Persist dialog geometry
++    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
+     // Persist TreeView Header state
+     m_storeTreeHeaderState = m_ui->previewList->header()->saveState();
+ }
+ 
+ void PreviewSelectDialog::loadWindowState()
+ {
+-    // Restore dialog size
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
++    // Restore dialog geometry
++    DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"Size"_s));
+ 
+     // Restore TreeView Header state
+     if (const QByteArray treeHeaderState = m_storeTreeHeaderState; !treeHeaderState.isEmpty())
+diff --git a/src/gui/previewselectdialog.h b/src/gui/previewselectdialog.h
+--- a/src/gui/previewselectdialog.h
++++ b/src/gui/previewselectdialog.h
+@@ -81,6 +81,5 @@ private slots:
+     bool m_headerStateInitialized = false;
+ 
+     // Settings
+-    SettingValue<QSize> m_storeDialogSize;
+     SettingValue<QByteArray> m_storeTreeHeaderState;
+ };
+diff --git a/src/gui/rss/automatedrssdownloader.cpp b/src/gui/rss/automatedrssdownloader.cpp
+--- a/src/gui/rss/automatedrssdownloader.cpp
++++ b/src/gui/rss/automatedrssdownloader.cpp
+@@ -52,6 +52,7 @@
+ #include "base/utils/string.h"
+ #include "gui/addtorrentparamswidget.h"
+ #include "gui/autoexpandabledialog.h"
++#include "gui/dialoggeometry.h"
+ #include "gui/torrentcategorydialog.h"
+ #include "gui/uithememanager.h"
+ #include "gui/utils.h"
+@@ -67,7 +68,6 @@ AutomatedRssDownloader::AutomatedRssDownloader(QWidget *parent)
+     , m_formatFilterLegacy {u"%1 (*%2)"_s.arg(tr("Rules (legacy)"), EXT_LEGACY)}
+     , m_ui {new Ui::AutomatedRssDownloader}
+     , m_addTorrentParamsWidget {new AddTorrentParamsWidget}
+-    , m_storeDialogSize {u"RssFeedDownloader/geometrySize"_s}
+     , m_storeMainSplitterState {u"GUI/Qt6/RSSFeedDownloader/HSplitterSizes"_s}
+     , m_storeRuleDefSplitterState {u"GUI/Qt6/RSSFeedDownloader/RuleDefSplitterState"_s}
+ {
+@@ -190,8 +190,7 @@ AutomatedRssDownloader::~AutomatedRssDownloader()
+ 
+ void AutomatedRssDownloader::loadSettings()
+ {
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
++    DialogGeometry::restore(this, u"RssFeedDownloader/geometry"_s, u"RssFeedDownloader/geometrySize"_s);
+ 
+     if (const QByteArray mainSplitterSize = m_storeMainSplitterState; !mainSplitterSize.isEmpty())
+         m_ui->mainSplitter->restoreState(mainSplitterSize);
+@@ -202,7 +201,7 @@ void AutomatedRssDownloader::loadSettings()
+ 
+ void AutomatedRssDownloader::saveSettings()
+ {
+-    m_storeDialogSize = size();
++    DialogGeometry::save(this, u"RssFeedDownloader/geometry"_s);
+     m_storeMainSplitterState = m_ui->mainSplitter->saveState();
+     m_storeRuleDefSplitterState = m_ui->ruleDefSplitter->saveState();
+ }
+diff --git a/src/gui/rss/automatedrssdownloader.h b/src/gui/rss/automatedrssdownloader.h
+--- a/src/gui/rss/automatedrssdownloader.h
++++ b/src/gui/rss/automatedrssdownloader.h
+@@ -110,7 +110,6 @@ private slots:
+     QHash<QString, QListWidgetItem *> m_itemsByRuleName;
+     QRegularExpression *m_episodeRegex = nullptr;
+ 
+-    SettingValue<QSize> m_storeDialogSize;
+     SettingValue<QByteArray> m_storeMainSplitterState;
+     SettingValue<QByteArray> m_storeRuleDefSplitterState;
+ };
+diff --git a/src/gui/search/searchpluginselectdialog.cpp b/src/gui/search/searchpluginselectdialog.cpp
+--- a/src/gui/search/searchpluginselectdialog.cpp
++++ b/src/gui/search/searchpluginselectdialog.cpp
+@@ -43,6 +43,7 @@
+ #include "base/preferences.h"
+ #include "base/utils/fs.h"
+ #include "gui/autoexpandabledialog.h"
++#include "gui/dialoggeometry.h"
+ #include "gui/uithememanager.h"
+ #include "gui/utils.h"
+ #include "searchpluginsourcedialog.h"
+@@ -63,7 +64,6 @@ enum PluginColumns
+ SearchPluginSelectDialog::SearchPluginSelectDialog(SearchPluginManager *pluginManager, QWidget *parent)
+     : QDialog(parent)
+     , m_ui {new Ui::SearchPluginSelectDialog}
+-    , m_storeDialogSize {SETTINGS_KEY(u"Size"_s)}
+     , m_pluginManager {pluginManager}
+ {
+     m_ui->setupUi(this);
+@@ -88,13 +88,12 @@ SearchPluginSelectDialog::SearchPluginSelectDialog(SearchPluginManager *pluginMa
+     connect(m_pluginManager, &SearchPluginManager::checkForUpdatesFinished, this, &SearchPluginSelectDialog::checkForUpdatesFinished);
+     connect(m_pluginManager, &SearchPluginManager::checkForUpdatesFailed, this, &SearchPluginSelectDialog::checkForUpdatesFailed);
+ 
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
++    DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"Size"_s));
+ }
+ 
+ SearchPluginSelectDialog::~SearchPluginSelectDialog()
+ {
+-    m_storeDialogSize = size();
++    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
+     delete m_ui;
+ }
+ 
+diff --git a/src/gui/search/searchpluginselectdialog.h b/src/gui/search/searchpluginselectdialog.h
+--- a/src/gui/search/searchpluginselectdialog.h
++++ b/src/gui/search/searchpluginselectdialog.h
+@@ -33,7 +33,6 @@
+ #include <QStringList>
+ 
+ #include "base/search/searchpluginmanager.h"
+-#include "base/settingvalue.h"
+ 
+ class QDropEvent;
+ class QTreeWidgetItem;
+@@ -92,7 +91,6 @@ private slots:
+     void finishPluginUpdate();
+ 
+     Ui::SearchPluginSelectDialog *m_ui = nullptr;
+-    SettingValue<QSize> m_storeDialogSize;
+     SearchPluginManager *m_pluginManager = nullptr;
+     QStringList m_updatedPlugins;
+     int m_asyncOps = 0;
+diff --git a/src/gui/search/searchpluginsourcedialog.cpp b/src/gui/search/searchpluginsourcedialog.cpp
+--- a/src/gui/search/searchpluginsourcedialog.cpp
++++ b/src/gui/search/searchpluginsourcedialog.cpp
+@@ -28,6 +28,8 @@
+ 
+ #include "searchpluginsourcedialog.h"
+ 
++#include "base/global.h"
++#include "gui/dialoggeometry.h"
+ #include "gui/utils.h"
+ #include "ui_searchpluginsourcedialog.h"
+ 
+@@ -36,17 +38,15 @@
+ SearchPluginSourceDialog::SearchPluginSourceDialog(QWidget *parent)
+     : QDialog(parent)
+     , m_ui {new Ui::SearchPluginSourceDialog}
+-    , m_storeDialogSize {SETTINGS_KEY(u"Size"_s)}
+ {
+     m_ui->setupUi(this);
+ 
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
++    DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"Size"_s));
+ }
+ 
+ SearchPluginSourceDialog::~SearchPluginSourceDialog()
+ {
+-    m_storeDialogSize = size();
++    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
+     delete m_ui;
+ }
+ 
+diff --git a/src/gui/search/searchpluginsourcedialog.h b/src/gui/search/searchpluginsourcedialog.h
+--- a/src/gui/search/searchpluginsourcedialog.h
++++ b/src/gui/search/searchpluginsourcedialog.h
+@@ -30,8 +30,6 @@
+ 
+ #include <QDialog>
+ 
+-#include "base/settingvalue.h"
+-
+ namespace Ui
+ {
+     class SearchPluginSourceDialog;
+@@ -56,5 +54,4 @@ private slots:
+ 
+ private:
+     Ui::SearchPluginSourceDialog *m_ui = nullptr;
+-    SettingValue<QSize> m_storeDialogSize;
+ };
+diff --git a/src/gui/speedlimitdialog.cpp b/src/gui/speedlimitdialog.cpp
+--- a/src/gui/speedlimitdialog.cpp
++++ b/src/gui/speedlimitdialog.cpp
+@@ -32,7 +32,9 @@
+ 
+ #include <QStyle>
+ 
++#include "base/global.h"
+ #include "base/bittorrent/session.h"
++#include "dialoggeometry.h"
+ #include "ui_speedlimitdialog.h"
+ #include "uithememanager.h"
+ #include "utils.h"
+@@ -52,7 +54,6 @@ namespace
+ SpeedLimitDialog::SpeedLimitDialog(QWidget *parent)
+     : QDialog {parent}
+     , m_ui {new Ui::SpeedLimitDialog}
+-    , m_storeDialogSize {SETTINGS_KEY(u"Size"_s)}
+ {
+     m_ui->setupUi(this);
+ 
+@@ -111,13 +112,12 @@ SpeedLimitDialog::SpeedLimitDialog(QWidget *parent)
+     connect(m_ui->spinAltDownloadLimit, qOverload<int>(&QSpinBox::valueChanged)
+             , this, [this](const int value) { updateSliderValue(m_ui->sliderAltDownloadLimit, value); });
+ 
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
++    DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"Size"_s));
+ }
+ 
+ SpeedLimitDialog::~SpeedLimitDialog()
+ {
+-    m_storeDialogSize = size();
++    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
+     delete m_ui;
+ }
+ 
+diff --git a/src/gui/speedlimitdialog.h b/src/gui/speedlimitdialog.h
+--- a/src/gui/speedlimitdialog.h
++++ b/src/gui/speedlimitdialog.h
+@@ -30,8 +30,6 @@
+ 
+ #include <QDialog>
+ 
+-#include "base/settingvalue.h"
+-
+ namespace Ui
+ {
+     class SpeedLimitDialog;
+@@ -51,7 +49,6 @@ public slots:
+ 
+ private:
+     Ui::SpeedLimitDialog *m_ui = nullptr;
+-    SettingValue<QSize> m_storeDialogSize;
+     struct
+     {
+         int uploadSpeedLimit;
+diff --git a/src/gui/statsdialog.cpp b/src/gui/statsdialog.cpp
+--- a/src/gui/statsdialog.cpp
++++ b/src/gui/statsdialog.cpp
+@@ -37,6 +37,7 @@
+ #include "base/global.h"
+ #include "base/utils/misc.h"
+ #include "base/utils/string.h"
++#include "dialoggeometry.h"
+ #include "ui_statsdialog.h"
+ #include "utils.h"
+ 
+@@ -45,7 +46,6 @@
+ StatsDialog::StatsDialog(QWidget *parent)
+     : QDialog(parent)
+     , m_ui(new Ui::StatsDialog)
+-    , m_storeDialogSize(SETTINGS_KEY(u"Size"_s))
+ {
+     m_ui->setupUi(this);
+ 
+@@ -60,13 +60,12 @@ StatsDialog::StatsDialog(QWidget *parent)
+             , this, &StatsDialog::update);
+     update();
+ 
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
++    DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"Size"_s));
+ }
+ 
+ StatsDialog::~StatsDialog()
+ {
+-    m_storeDialogSize = size();
++    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
+     delete m_ui;
+ }
+ 
+diff --git a/src/gui/statsdialog.h b/src/gui/statsdialog.h
+--- a/src/gui/statsdialog.h
++++ b/src/gui/statsdialog.h
+@@ -30,8 +30,6 @@
+ 
+ #include <QDialog>
+ 
+-#include "base/settingvalue.h"
+-
+ namespace Ui
+ {
+     class StatsDialog;
+@@ -51,5 +49,4 @@ private slots:
+ 
+ private:
+     Ui::StatsDialog *m_ui = nullptr;
+-    SettingValue<QSize> m_storeDialogSize;
+ };
+diff --git a/src/gui/torrentcreatordialog.cpp b/src/gui/torrentcreatordialog.cpp
+--- a/src/gui/torrentcreatordialog.cpp
++++ b/src/gui/torrentcreatordialog.cpp
+@@ -49,6 +49,7 @@
+ #include "base/global.h"
+ #include "base/utils/fs.h"
+ #include "base/utils/misc.h"
++#include "dialoggeometry.h"
+ #include "ui_torrentcreatordialog.h"
+ #include "utils.h"
+ 
+@@ -101,7 +102,6 @@ TorrentCreatorDialog::TorrentCreatorDialog(QWidget *parent, const Path &defaultP
+     : QDialog(parent)
+     , m_ui(new Ui::TorrentCreatorDialog)
+     , m_threadPool {new QThreadPool(this)}
+-    , m_storeDialogSize(SETTINGS_KEY(u"Size"_s))
+     , m_storePieceSize(SETTINGS_KEY(u"PieceSize"_s))
+     , m_storeIgnoreDotfiles(SETTINGS_KEY(u"IgnoreDotfiles"_s))
+     , m_storePrivateTorrent(SETTINGS_KEY(u"PrivateTorrent"_s))
+@@ -434,7 +434,7 @@ void TorrentCreatorDialog::saveSettings()
+     m_storeComments = m_ui->txtComment->toPlainText();
+     m_storeSource = m_ui->lineEditSource->text();
+ 
+-    m_storeDialogSize = size();
++    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
+ }
+ 
+ void TorrentCreatorDialog::loadSettings()
+@@ -459,8 +459,7 @@ void TorrentCreatorDialog::loadSettings()
+     m_ui->txtComment->setPlainText(m_storeComments);
+     m_ui->lineEditSource->setText(m_storeSource);
+ 
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
++    DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"Size"_s));
+ }
+ 
+ #include "torrentcreatordialog.moc"
+diff --git a/src/gui/torrentcreatordialog.h b/src/gui/torrentcreatordialog.h
+--- a/src/gui/torrentcreatordialog.h
++++ b/src/gui/torrentcreatordialog.h
+@@ -86,7 +86,6 @@ private slots:
+     QThreadPool *m_threadPool = nullptr;
+ 
+     // settings
+-    SettingValue<QSize> m_storeDialogSize;
+     SettingValue<int> m_storePieceSize;
+     SettingValue<bool> m_storeIgnoreDotfiles;
+     SettingValue<bool> m_storePrivateTorrent;
+diff --git a/src/gui/torrentoptionsdialog.cpp b/src/gui/torrentoptionsdialog.cpp
+--- a/src/gui/torrentoptionsdialog.cpp
++++ b/src/gui/torrentoptionsdialog.cpp
+@@ -40,6 +40,7 @@
+ #include "base/bittorrent/infohash.h"
+ #include "base/bittorrent/session.h"
+ #include "base/bittorrent/torrent.h"
++#include "dialoggeometry.h"
+ #include "base/global.h"
+ #include "base/unicodestrings.h"
+ #include "ui_torrentoptionsdialog.h"
+@@ -60,7 +61,6 @@ namespace
+ TorrentOptionsDialog::TorrentOptionsDialog(QWidget *parent, const QList<BitTorrent::Torrent *> &torrents)
+     : QDialog {parent}
+     , m_ui {new Ui::TorrentOptionsDialog}
+-    , m_storeDialogSize {SETTINGS_KEY(u"Size"_s)}
+     , m_currentCategoriesString {u"--%1--"_s.arg(tr("Currently used categories"))}
+ {
+     Q_ASSERT(!torrents.empty());
+@@ -390,15 +390,13 @@ TorrentOptionsDialog::TorrentOptionsDialog(QWidget *parent, const QList<BitTorre
+ 
+     m_ui->scrollArea->widget()->adjustSize();
+ 
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
+-    else
++    if (!DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"Size"_s)))
+         adjustSize();
+ }
+ 
+ TorrentOptionsDialog::~TorrentOptionsDialog()
+ {
+-    m_storeDialogSize = size();
++    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
+     delete m_ui;
+ }
+ 
+diff --git a/src/gui/torrentoptionsdialog.h b/src/gui/torrentoptionsdialog.h
+--- a/src/gui/torrentoptionsdialog.h
++++ b/src/gui/torrentoptionsdialog.h
+@@ -37,8 +37,6 @@
+ 
+ #include "base/bittorrent/sharelimits.h"
+ #include "base/path.h"
+-#include "base/settingvalue.h"
+-
+ class QAbstractButton;
+ 
+ namespace BitTorrent
+@@ -77,7 +75,6 @@ private slots:
+ private:
+     QList<BitTorrent::TorrentID> m_torrentIDs;
+     Ui::TorrentOptionsDialog *m_ui = nullptr;
+-    SettingValue<QSize> m_storeDialogSize;
+     QStringList m_categories;
+     QString m_currentCategoriesString;
+     bool m_allSameCategory = true;
+diff --git a/src/gui/torrenttagsdialog.cpp b/src/gui/torrenttagsdialog.cpp
+--- a/src/gui/torrenttagsdialog.cpp
++++ b/src/gui/torrenttagsdialog.cpp
+@@ -36,6 +36,7 @@
+ #include "base/bittorrent/session.h"
+ #include "base/global.h"
+ #include "autoexpandabledialog.h"
++#include "dialoggeometry.h"
+ #include "flowlayout.h"
+ #include "utils.h"
+ 
+@@ -46,7 +47,6 @@
+ TorrentTagsDialog::TorrentTagsDialog(const TagSet &initialTags, QWidget *parent)
+     : QDialog(parent)
+     , m_ui {new Ui::TorrentTagsDialog}
+-    , m_storeDialogSize {SETTINGS_KEY(u"Size"_s)}
+ {
+     m_ui->setupUi(this);
+ 
+@@ -66,13 +66,12 @@ TorrentTagsDialog::TorrentTagsDialog(const TagSet &initialTags, QWidget *parent)
+     connect(addTagButton, &QPushButton::clicked, this, &TorrentTagsDialog::addNewTag);
+     tagsLayout->addWidget(addTagButton);
+ 
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
++    DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"Size"_s));
+ }
+ 
+ TorrentTagsDialog::~TorrentTagsDialog()
+ {
+-    m_storeDialogSize = size();
++    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
+     delete m_ui;
+ }
+ 
+diff --git a/src/gui/torrenttagsdialog.h b/src/gui/torrenttagsdialog.h
+--- a/src/gui/torrenttagsdialog.h
++++ b/src/gui/torrenttagsdialog.h
+@@ -30,7 +30,6 @@
+ 
+ #include <QDialog>
+ 
+-#include "base/settingvalue.h"
+ #include "base/tagset.h"
+ 
+ namespace Ui
+@@ -53,5 +52,4 @@ class TorrentTagsDialog final : public QDialog
+     void addNewTag();
+ 
+     Ui::TorrentTagsDialog *m_ui = nullptr;
+-    SettingValue<QSize> m_storeDialogSize;
+ };
+diff --git a/src/gui/trackerentriesdialog.cpp b/src/gui/trackerentriesdialog.cpp
+--- a/src/gui/trackerentriesdialog.cpp
++++ b/src/gui/trackerentriesdialog.cpp
+@@ -33,7 +33,9 @@
+ #include <QHash>
+ #include <QList>
+ 
++#include "base/global.h"
+ #include "base/bittorrent/trackerentry.h"
++#include "dialoggeometry.h"
+ #include "ui_trackerentriesdialog.h"
+ #include "utils.h"
+ 
+@@ -42,7 +44,6 @@
+ TrackerEntriesDialog::TrackerEntriesDialog(QWidget *parent)
+     : QDialog(parent)
+     , m_ui(new Ui::TrackerEntriesDialog)
+-    , m_storeDialogSize(SETTINGS_KEY(u"Size"_s))
+ {
+     m_ui->setupUi(this);
+ 
+@@ -85,11 +86,10 @@ QList<BitTorrent::TrackerEntry> TrackerEntriesDialog::trackers() const
+ 
+ void TrackerEntriesDialog::saveSettings()
+ {
+-    m_storeDialogSize = size();
++    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
+ }
+ 
+ void TrackerEntriesDialog::loadSettings()
+ {
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
++    DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"Size"_s));
+ }
+diff --git a/src/gui/trackerentriesdialog.h b/src/gui/trackerentriesdialog.h
+--- a/src/gui/trackerentriesdialog.h
++++ b/src/gui/trackerentriesdialog.h
+@@ -31,8 +31,6 @@
+ #include <QDialog>
+ #include <QtContainerFwd>
+ 
+-#include "base/settingvalue.h"
+-
+ namespace BitTorrent
+ {
+     struct TrackerEntry;
+@@ -60,5 +58,4 @@ class TrackerEntriesDialog : public QDialog
+     void loadSettings();
+ 
+     Ui::TrackerEntriesDialog *m_ui = nullptr;
+-    SettingValue<QSize> m_storeDialogSize;
+ };
+diff --git a/src/gui/trackersadditiondialog.cpp b/src/gui/trackersadditiondialog.cpp
+--- a/src/gui/trackersadditiondialog.cpp
++++ b/src/gui/trackersadditiondialog.cpp
+@@ -41,6 +41,7 @@
+ #include "base/net/downloadmanager.h"
+ #include "base/preferences.h"
+ #include "base/utils/number.h"
++#include "dialoggeometry.h"
+ #include "gui/uithememanager.h"
+ #include "ui_trackersadditiondialog.h"
+ 
+@@ -50,7 +51,6 @@ TrackersAdditionDialog::TrackersAdditionDialog(QWidget *parent, BitTorrent::Torr
+     : QDialog(parent)
+     , m_ui(new Ui::TrackersAdditionDialog)
+     , m_torrent(torrent)
+-    , m_storeDialogSize(SETTINGS_KEY(u"Size"_s))
+     , m_storeTrackersListURL(SETTINGS_KEY(u"TrackersListURL"_s))
+ {
+     m_ui->setupUi(this);
+@@ -128,13 +128,12 @@ void TrackersAdditionDialog::onTorrentListDownloadFinished(const Net::DownloadRe
+ 
+ void TrackersAdditionDialog::saveSettings()
+ {
+-    m_storeDialogSize = size();
++    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
+     m_storeTrackersListURL = m_ui->lineEditListURL->text();
+ }
+ 
+ void TrackersAdditionDialog::loadSettings()
+ {
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
++    DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"Size"_s));
+     m_ui->lineEditListURL->setText(m_storeTrackersListURL);
+ }
+diff --git a/src/gui/trackersadditiondialog.h b/src/gui/trackersadditiondialog.h
+--- a/src/gui/trackersadditiondialog.h
++++ b/src/gui/trackersadditiondialog.h
+@@ -69,6 +69,5 @@ private slots:
+     Ui::TrackersAdditionDialog *m_ui = nullptr;
+     BitTorrent::Torrent *const m_torrent = nullptr;
+ 
+-    SettingValue<QSize> m_storeDialogSize;
+     SettingValue<QString> m_storeTrackersListURL;
+ };
+diff --git a/src/gui/uithemedialog.cpp b/src/gui/uithemedialog.cpp
+--- a/src/gui/uithemedialog.cpp
++++ b/src/gui/uithemedialog.cpp
+@@ -44,6 +44,7 @@
+ #include "base/profile.h"
+ #include "base/utils/fs.h"
+ #include "base/utils/io.h"
++#include "dialoggeometry.h"
+ #include "uithemecommon.h"
+ #include "utils.h"
+ 
+@@ -226,7 +227,6 @@ class IconWidget final : public QLabel
+ UIThemeDialog::UIThemeDialog(QWidget *parent)
+     : QDialog(parent)
+     , m_ui {new Ui::UIThemeDialog}
+-    , m_storeDialogSize {SETTINGS_KEY(u"Size"_s)}
+ {
+     m_ui->setupUi(this);
+ 
+@@ -240,13 +240,12 @@ UIThemeDialog::UIThemeDialog(QWidget *parent)
+     loadColors();
+     loadIcons();
+ 
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
++    DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"Size"_s));
+ }
+ 
+ UIThemeDialog::~UIThemeDialog()
+ {
+-    m_storeDialogSize = size();
++    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
+     delete m_ui;
+ }
+ 
+diff --git a/src/gui/uithemedialog.h b/src/gui/uithemedialog.h
+--- a/src/gui/uithemedialog.h
++++ b/src/gui/uithemedialog.h
+@@ -32,7 +32,6 @@
+ #include <QHash>
+ #include <QString>
+ 
+-#include "base/settingvalue.h"
+ #include "uithemesource.h"
+ 
+ namespace Ui
+@@ -61,7 +60,6 @@ class UIThemeDialog final : public QDialog
+     bool storeIcons();
+ 
+     Ui::UIThemeDialog *m_ui = nullptr;
+-    SettingValue<QSize> m_storeDialogSize;
+ 
+     DefaultThemeSource m_defaultThemeSource;
+     QHash<QString, ColorWidget *> m_lightColorWidgets;
+diff --git a/src/gui/watchedfolderoptionsdialog.cpp b/src/gui/watchedfolderoptionsdialog.cpp
+--- a/src/gui/watchedfolderoptionsdialog.cpp
++++ b/src/gui/watchedfolderoptionsdialog.cpp
+@@ -30,6 +30,7 @@
+ 
+ #include "base/global.h"
+ #include "addtorrentparamswidget.h"
++#include "dialoggeometry.h"
+ #include "ui_watchedfolderoptionsdialog.h"
+ 
+ #define SETTINGS_KEY(name) u"WatchedFolderOptionsDialog/" name
+@@ -39,7 +40,6 @@ WatchedFolderOptionsDialog::WatchedFolderOptionsDialog(
+     : QDialog {parent}
+     , m_ui {new Ui::WatchedFolderOptionsDialog}
+     , m_addTorrentParamsWidget {new AddTorrentParamsWidget(watchedFolderOptions.addTorrentParams)}
+-    , m_storeDialogSize {SETTINGS_KEY(u"DialogSize"_s)}
+ {
+     m_ui->setupUi(this);
+     m_ui->groupBoxParameters->layout()->addWidget(m_addTorrentParamsWidget);
+@@ -67,11 +67,10 @@ TorrentFilesWatcher::WatchedFolderOptions WatchedFolderOptionsDialog::watchedFol
+ 
+ void WatchedFolderOptionsDialog::loadState()
+ {
+-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
+-        resize(dialogSize);
++    DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"DialogSize"_s));
+ }
+ 
+ void WatchedFolderOptionsDialog::saveState()
+ {
+-    m_storeDialogSize = size();
++    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
+ }
+diff --git a/src/gui/watchedfolderoptionsdialog.h b/src/gui/watchedfolderoptionsdialog.h
+--- a/src/gui/watchedfolderoptionsdialog.h
++++ b/src/gui/watchedfolderoptionsdialog.h
+@@ -30,7 +30,6 @@
+ 
+ #include <QDialog>
+ 
+-#include "base/settingvalue.h"
+ #include "base/torrentfileswatcher.h"
+ 
+ namespace Ui
+@@ -60,5 +59,4 @@ class WatchedFolderOptionsDialog final : public QDialog
+ 
+     Ui::WatchedFolderOptionsDialog *m_ui = nullptr;
+     AddTorrentParamsWidget *m_addTorrentParamsWidget = nullptr;
+-    SettingValue<QSize> m_storeDialogSize;
+ };
