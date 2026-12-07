@@ -1,0 +1,172 @@
+{
+  "schema_version": 1,
+  "baseline": {
+    "repository": "qbittorrent/qBittorrent",
+    "ref": "v5_3_x",
+    "sha": "f3cfbccd42dc07e7aa174b525f6d6dfd2d0595a0"
+  },
+  "enhanced_source": {
+    "repository": "c0re100/qBittorrent-Enhanced-Edition",
+    "ref": "v5_3_x",
+    "sha": "4521235ed075c51618bbf17b40812625b665e2c0"
+  },
+  "generated_from": "GitHub compare API: official v5_3_x base to Enhanced Edition v5_3_x head",
+  "modules": [
+    {
+      "order": 1,
+      "file": "01-peer-filter-engine.patch",
+      "title": "Peer filter engine",
+      "files": [
+        "src/base/bittorrent/peer_blacklist.hpp",
+        "src/base/bittorrent/peer_filter.hpp",
+        "src/base/bittorrent/peer_filter_plugin.hpp",
+        "src/base/bittorrent/peer_filter_session_plugin.hpp",
+        "test/CMakeLists.txt",
+        "test/testpeerfilter.cpp"
+      ],
+      "depends_on": []
+    },
+    {
+      "order": 2,
+      "file": "02-shadow-ban-engine.patch",
+      "title": "Shadow Ban engine",
+      "files": [
+        "src/base/bittorrent/peer_shadowban_plugin.hpp",
+        "src/base/bittorrent/peerinfo.cpp",
+        "src/base/bittorrent/peerinfo.h",
+        "src/gui/shadowbanlistoptionsdialog.cpp",
+        "src/gui/shadowbanlistoptionsdialog.h",
+        "src/gui/shadowbanlistoptionsdialog.ui"
+      ],
+      "depends_on": []
+    },
+    {
+      "order": 3,
+      "file": "03-peer-protection-integration.patch",
+      "title": "Peer protection integration",
+      "files": [
+        "src/base/bittorrent/session.h",
+        "src/base/bittorrent/sessionimpl.cpp",
+        "src/base/bittorrent/sessionimpl.h",
+        "src/base/preferences.cpp",
+        "src/base/preferences.h",
+        "src/gui/CMakeLists.txt",
+        "src/gui/advancedsettings.cpp",
+        "src/gui/advancedsettings.h",
+        "src/gui/banlistoptionsdialog.cpp",
+        "src/gui/banlistoptionsdialog.h",
+        "src/gui/optionsdialog.cpp",
+        "src/gui/optionsdialog.h",
+        "src/gui/optionsdialog.ui",
+        "src/gui/properties/peerlistwidget.cpp",
+        "src/gui/properties/peerlistwidget.h",
+        "src/webui/api/appcontroller.cpp",
+        "src/webui/api/synccontroller.cpp",
+        "src/webui/api/transfercontroller.cpp",
+        "src/webui/api/transfercontroller.h",
+        "src/webui/webapplication.h",
+        "src/webui/www/private/scripts/dynamicTable.js",
+        "src/webui/www/private/scripts/prop-peers.js",
+        "src/webui/www/private/views/preferences.html"
+      ],
+      "depends_on": [
+        "01-peer-filter-engine.patch",
+        "02-shadow-ban-engine.patch"
+      ]
+    },
+    {
+      "order": 4,
+      "file": "04-dialog-geometry-state.patch",
+      "title": "Dialog geometry and state",
+      "files": [
+        "src/gui/aboutdialog.cpp",
+        "src/gui/aboutdialog.h",
+        "src/gui/addnewtorrentdialog.cpp",
+        "src/gui/addnewtorrentdialog.h",
+        "src/gui/cookiesdialog.cpp",
+        "src/gui/cookiesdialog.h",
+        "src/gui/dialoggeometry.cpp",
+        "src/gui/dialoggeometry.h",
+        "src/gui/downloadfromurldialog.cpp",
+        "src/gui/downloadfromurldialog.h",
+        "src/gui/guiaddtorrentmanager.cpp",
+        "src/gui/ipsubnetwhitelistoptionsdialog.cpp",
+        "src/gui/ipsubnetwhitelistoptionsdialog.h",
+        "src/gui/previewselectdialog.cpp",
+        "src/gui/previewselectdialog.h",
+        "src/gui/rss/automatedrssdownloader.cpp",
+        "src/gui/rss/automatedrssdownloader.h",
+        "src/gui/search/searchpluginselectdialog.cpp",
+        "src/gui/search/searchpluginselectdialog.h",
+        "src/gui/search/searchpluginsourcedialog.cpp",
+        "src/gui/search/searchpluginsourcedialog.h",
+        "src/gui/speedlimitdialog.cpp",
+        "src/gui/speedlimitdialog.h",
+        "src/gui/statsdialog.cpp",
+        "src/gui/statsdialog.h",
+        "src/gui/torrentcreatordialog.cpp",
+        "src/gui/torrentcreatordialog.h",
+        "src/gui/torrentoptionsdialog.cpp",
+        "src/gui/torrentoptionsdialog.h",
+        "src/gui/torrenttagsdialog.cpp",
+        "src/gui/torrenttagsdialog.h",
+        "src/gui/trackerentriesdialog.cpp",
+        "src/gui/trackerentriesdialog.h",
+        "src/gui/trackersadditiondialog.cpp",
+        "src/gui/trackersadditiondialog.h",
+        "src/gui/uithemedialog.cpp",
+        "src/gui/uithemedialog.h",
+        "src/gui/watchedfolderoptionsdialog.cpp",
+        "src/gui/watchedfolderoptionsdialog.h"
+      ],
+      "depends_on": []
+    },
+    {
+      "order": 5,
+      "file": "05-update-feed-branding.patch",
+      "title": "Update feed and branding",
+      "files": [
+        "src/base/net/dnsupdater.cpp",
+        "src/gui/mainwindow.cpp",
+        "src/gui/programupdater.cpp",
+        "src/gui/programupdater.h",
+        "src/webui/www/private/index.html",
+        "src/webui/www/private/scripts/client.js",
+        "src/webui/www/private/views/about.html",
+        "src/webui/www/public/index.html"
+      ],
+      "depends_on": []
+    },
+    {
+      "order": 6,
+      "file": "06-build-release.patch",
+      "title": "Build and release pipeline",
+      "files": [
+        ".github/workflows/build_and_release.yml",
+        ".github/workflows/build_appimage.sh",
+        ".github/workflows/cross_build.sh",
+        ".github/workflows/winget.yml",
+        "dist/windows/config.nsh",
+        "dist/windows/license.txt",
+        "src/base/version.h.in"
+      ],
+      "depends_on": []
+    },
+    {
+      "order": 7,
+      "file": "07-misc-ux-and-rss.patch",
+      "title": "Miscellaneous UI and RSS behavior",
+      "files": [
+        "src/base/rss/rss_autodownloadrule.cpp",
+        "src/gui/transferlistsortmodel.cpp",
+        "src/webui/www/private/views/log.html"
+      ],
+      "depends_on": []
+    }
+  ],
+  "notes": [
+    "The official v5_3_x base already implements the additional-Tracker URL refresh timer; the EE diff only migrates legacy Enhanced Tracker preferences.",
+    "The update-feed replacement and build/release workflow are optional distribution choices.",
+    "Patch application does not prove runtime correctness or successful compilation."
+  ]
+}
