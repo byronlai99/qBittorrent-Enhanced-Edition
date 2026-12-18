@@ -1,9 +1,6 @@
 name: CI - Windows
 
 on:
-  push:
-    paths-ignore:
-      - '**/*.md'
   workflow_dispatch:
 
 permissions: {}
@@ -106,7 +103,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.boost_path }}
-          key: boost-1.86.0-x64-${{ steps.toolchain.outputs.id }}-${{ hashFiles('.github/workflows/ci_windows.yaml') }}
+          key: boost-1.86.0-x64-${{ steps.toolchain.outputs.id }}-${{ hashFiles('.github/workflows/ci_windows.yaml', '.github/workflows/ci_windows_exe.yaml') }}
 
       - name: Install boost
         if: steps.boost-cache.outputs.cache-hit != 'true'
@@ -144,7 +141,7 @@ jobs:
         with:
           path: |
             ${{ env.libtorrent_path }}/install
-          key: libtorrent-1.2.20-boost-1.86.0-x64-${{ steps.toolchain.outputs.id }}-${{ hashFiles('.github/workflows/ci_windows.yaml') }}
+          key: libtorrent-1.2.20-boost-1.86.0-x64-${{ steps.toolchain.outputs.id }}-${{ hashFiles('.github/workflows/ci_windows.yaml', '.github/workflows/ci_windows_exe.yaml') }}
 
       - name: Install libtorrent
         if: steps.libtorrent-cache.outputs.cache-hit != 'true'
