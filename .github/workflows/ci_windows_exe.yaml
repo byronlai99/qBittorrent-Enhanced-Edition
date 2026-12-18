@@ -58,16 +58,25 @@ jobs:
           where.exe ninja
           ninja --version
 
-      # https://learn.microsoft.com/en-us/vcpkg/users/binarycaching#gha
-      - name: Set variables for vcpkg
-        uses: actions/github-script@v9
+      - name: Identify dependency toolchain
+        id: toolchain
+        run: |
+          $compiler = (Get-Item (Get-Command cl.exe).Source).VersionInfo.FileVersion
+          $vcpkg = git -C "${{ env.vcpkg_path }}" rev-parse HEAD
+          $sdk = $env:WindowsSDKVersion.TrimEnd('\')
+          "id=$compiler-$sdk-$vcpkg" >> $env:GITHUB_OUTPUT
+          "boost_path=$([IO.Path]::GetFullPath($env:boost_path))" >> $env:GITHUB_ENV
+          "libtorrent_path=$([IO.Path]::GetFullPath($env:libtorrent_path))" >> $env:GITHUB_ENV
+
+      - name: Cache vcpkg binary packages
+        uses: actions/cache@v4
         with:
-          script: |
-            core.exportVariable('ACTIONS_CACHE_URL', (process.env.ACTIONS_CACHE_URL || ''));
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', (process.env.ACTIONS_RUNTIME_TOKEN || ''));
+          path: ${{ runner.temp }}/vcpkg-binary-cache
+          key: vcpkg-binaries-v1-x64-static-md-release-${{ steps.toolchain.outputs.id }}
 
       - name: Install dependencies with vcpkg
         run: |
+          New-Item -ItemType Directory -Force -Path "${{ runner.temp }}/vcpkg-binary-cache" | Out-Null
           # create our own triplet
           New-Item `
             -Force `
@@ -85,28 +94,18 @@ jobs:
             "boost-build:${{ matrix.config.arch }}-windows-static-md-release",
             "openssl:${{ matrix.config.arch }}-windows-static-md-release",
             "zlib:${{ matrix.config.arch }}-windows-static-md-release"
-          ${{ env.vcpkg_path }}/vcpkg.exe upgrade `
-            --no-dry-run `
-            --overlay-triplets="${{ env.vcpkg_path }}/triplets_overlay"
           ${{ env.vcpkg_path }}/vcpkg.exe install `
-            --binarysource="clear;x-gha,readwrite" `
+            --binarysource="clear;files,${{ runner.temp }}/vcpkg-binary-cache,readwrite" `
             --clean-after-build `
             --overlay-triplets="${{ env.vcpkg_path }}/triplets_overlay" `
             $packages
-
-      - name: Identify dependency toolchain
-        id: toolchain
-        run: |
-          $compiler = (Get-Item (Get-Command cl.exe).Source).VersionInfo.FileVersion
-          $vcpkg = git -C "${{ env.vcpkg_path }}" rev-parse HEAD
-          "id=$compiler-$vcpkg" >> $env:GITHUB_OUTPUT
 
       - name: Cache Boost
         id: boost-cache
         uses: actions/cache@v4
         with:
           path: ${{ env.boost_path }}
-          key: boost-1.86.0-x64-${{ steps.toolchain.outputs.id }}-${{ hashFiles('.github/workflows/ci_windows.yaml', '.github/workflows/ci_windows_exe.yaml') }}
+          key: boost-headers-v1-1.86.0-x64-${{ steps.toolchain.outputs.id }}
 
       - name: Install boost
         if: steps.boost-cache.outputs.cache-hit != 'true'
@@ -144,7 +143,7 @@ jobs:
         with:
           path: |
             ${{ env.libtorrent_path }}/install
-          key: libtorrent-1.2.20-boost-1.86.0-x64-${{ steps.toolchain.outputs.id }}-${{ hashFiles('.github/workflows/ci_windows.yaml', '.github/workflows/ci_windows_exe.yaml') }}
+          key: libtorrent-v1-1.2.20-boost-1.86.0-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.id }}
 
       - name: Install libtorrent
         if: steps.libtorrent-cache.outputs.cache-hit != 'true'
