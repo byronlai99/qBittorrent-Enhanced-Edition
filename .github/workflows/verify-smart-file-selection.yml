@@ -2,6 +2,8 @@ name: Verify Smart File Selection
 on:
   push:
     branches: [dev-smart-file-selection]
+    paths-ignore:
+      - '**/*.md'
   workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
