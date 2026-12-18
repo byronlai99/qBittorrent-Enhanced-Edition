@@ -74,7 +74,7 @@
 #include "lineedit.h"
 #include "torrenttagsdialog.h"
 
-#include "smartfileselection.h"
+#include "base/bittorrent/smartfileselection.h"
 #include "ui_addnewtorrentdialog.h"
 
 namespace
