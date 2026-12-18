@@ -1,43 +1,162 @@
+diff --git a/src/base/bittorrent/loadtorrentparams.h b/src/base/bittorrent/loadtorrentparams.h
+--- a/src/base/bittorrent/loadtorrentparams.h
++++ b/src/base/bittorrent/loadtorrentparams.h
+@@ -56,6 +56,7 @@ namespace BitTorrent
+         bool useAutoTMM = false;
+         bool firstLastPiecePriority = false;
+         bool hasFinishedStatus = false;
++        int smartSelectionRatio = 0;
+         bool stopped = false;
+         Torrent::StopCondition stopCondition = Torrent::StopCondition::None;
+ 
+diff --git a/src/base/bittorrent/sessionimpl.cpp b/src/base/bittorrent/sessionimpl.cpp
+--- a/src/base/bittorrent/sessionimpl.cpp
++++ b/src/base/bittorrent/sessionimpl.cpp
+@@ -105,6 +105,8 @@
+ #include "customstorage.h"
+ #include "dbresumedatastorage.h"
+ #include "downloadpriority.h"
++#include "base/settingsstorage.h"
++#include "smartfileselection.h"
+ #include "extensiondata.h"
+ #include "filesearcher.h"
+ #include "filterparserthread.h"
+@@ -2998,6 +3000,10 @@ bool SessionImpl::addTorrent_impl(const TorrentDescriptor &torrentDescr, const A
+     LoadTorrentParams loadTorrentParams = initLoadTorrentParams(addTorrentParams);
+     lt::add_torrent_params &p = loadTorrentParams.ltAddTorrentParams;
+     p = torrentDescr.ltAddTorrentParams();
++    const bool smartSelection = !addTorrentParams.seedMode && addTorrentParams.filePriorities.isEmpty()
++            && p.file_priorities.empty() && SettingsStorage::instance()->loadValue<bool>(u"AddNewTorrentDialog/SmartFileSelection"_s, true);
++    const int smartRatio = SettingsStorage::instance()->loadValue<int>(u"AddNewTorrentDialog/SmartFileSelectionRatio"_s, 65);
++    loadTorrentParams.smartSelectionRatio = (!hasMetadata && smartSelection) ? smartRatio : 0;
+ 
+     const bool useAutoTMM = loadTorrentParams.useAutoTMM;
+     const Path actualSavePath = useAutoTMM ? categorySavePath(loadTorrentParams.category) : loadTorrentParams.savePath;
+@@ -3062,6 +3068,14 @@ bool SessionImpl::addTorrent_impl(const TorrentDescriptor &torrentDescr, const A
+             applyFilenameFilter(filePaths, filePriorities);
+         }
+ 
++        if (smartSelection)
++        {
++            if (filePriorities.isEmpty())
++                filePriorities.resize(torrentInfo.filesCount(), DownloadPriority::Normal);
++            SmartFileSelection::apply(filePriorities, [&torrentInfo](int i) { return torrentInfo.fileSize(i); }
++                    , DownloadPriority::Ignored, smartRatio);
++        }
++
+         if (!loadTorrentParams.hasFinishedStatus)
+             needFindIncompleteFiles = true;
+ 
+diff --git a/src/base/bittorrent/smartfileselection.h b/src/base/bittorrent/smartfileselection.h
+new file mode 100644
+--- /dev/null
++++ b/src/base/bittorrent/smartfileselection.h
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++
++namespace SmartFileSelection
++{
++    // Preserve excluded files and existing priority levels of retained files.
++    template <typename Priorities, typename SizeAt, typename Priority>
++    void apply(Priorities &priorities, SizeAt sizeAt, Priority ignored, int percent)
++    {
++        if (priorities.size() <= 1)
++            return;
++        percent = std::clamp(percent, 1, 100);
++        std::int64_t largest = 0;
++        for (int i = 0; i < priorities.size(); ++i)
++            if (priorities[i] > ignored)
++                largest = std::max(largest, static_cast<std::int64_t>(sizeAt(i)));
++        if (largest <= 0)
++            return;
++        // Integer ceiling, without overflowing for large files.
++        const auto threshold = (largest / 100) * percent
++            + ((largest % 100) * percent + 99) / 100;
++        for (int i = 0; i < priorities.size(); ++i)
++            if (sizeAt(i) < threshold)
++                priorities[i] = ignored;
++    }
++}
+diff --git a/src/base/bittorrent/torrentimpl.cpp b/src/base/bittorrent/torrentimpl.cpp
+--- a/src/base/bittorrent/torrentimpl.cpp
++++ b/src/base/bittorrent/torrentimpl.cpp
+@@ -68,6 +68,7 @@
+ #include "base/utils/string.h"
+ #include "common.h"
+ #include "downloadpriority.h"
++#include "smartfileselection.h"
+ #include "extensiondata.h"
+ #include "filesearcher.h"
+ #include "loadtorrentparams.h"
+@@ -322,6 +323,7 @@ TorrentImpl::TorrentImpl(SessionImpl *session, const lt::torrent_handle &nativeH
+     , m_operatingMode {params.operatingMode}
+     , m_contentLayout {params.contentLayout}
+     , m_hasFinishedStatus {params.hasFinishedStatus}
++    , m_smartSelectionRatio {params.smartSelectionRatio}
+     , m_hasFirstLastPiecePriority {params.firstLastPiecePriority}
+     , m_useAutoTMM {params.useAutoTMM}
+     , m_isStopped {params.stopped}
+@@ -1926,6 +1928,12 @@ void TorrentImpl::endReceivedMetadataHandling(const Path &savePath, const PathLi
+     }
+ 
+     m_session->applyFilenameFilter(m_filePaths, m_filePriorities);
++    if (m_smartSelectionRatio > 0)
++    {
++        SmartFileSelection::apply(m_filePriorities, [this](int i) { return m_torrentInfo.fileSize(i); }
++                , DownloadPriority::Ignored, m_smartSelectionRatio);
++        m_smartSelectionRatio = 0;
++    }
+     for (qsizetype i = 0; i < m_filePriorities.size(); ++i)
+         p.file_priorities[LT::toUnderlyingType(nativeIndexes[i])] = LT::toNative(m_filePriorities[i]);
+ 
+diff --git a/src/base/bittorrent/torrentimpl.h b/src/base/bittorrent/torrentimpl.h
+--- a/src/base/bittorrent/torrentimpl.h
++++ b/src/base/bittorrent/torrentimpl.h
+@@ -376,6 +376,7 @@ namespace BitTorrent
+         TorrentOperatingMode m_operatingMode = TorrentOperatingMode::AutoManaged;
+         TorrentContentLayout m_contentLayout = TorrentContentLayout::Original;
+         bool m_hasFinishedStatus = false;
++        int m_smartSelectionRatio = 0;
+         bool m_hasMissingFiles = false;
+         bool m_hasFirstLastPiecePriority = false;
+         bool m_useAutoTMM = false;
 diff --git a/src/gui/addnewtorrentdialog.cpp b/src/gui/addnewtorrentdialog.cpp
 --- a/src/gui/addnewtorrentdialog.cpp
 +++ b/src/gui/addnewtorrentdialog.cpp
-@@ -45,7 +45,9 @@
- #include <QMessageBox>
+@@ -46,6 +46,8 @@
  #include <QPushButton>
  #include <QShortcut>
--#include <QSignalBlocker>
-+#include <QSignalBlocker>
+ #include <QSignalBlocker>
 +#include <QSpinBox>
 +#include <QCheckBox>
  #include <QSize>
  #include <QString>
  #include <QUrl>
-@@ -72,7 +74,8 @@
+@@ -72,13 +74,16 @@
  #include "lineedit.h"
  #include "torrenttagsdialog.h"
  
--#include "ui_addnewtorrentdialog.h"
-+#include "smartfileselection.h"
-+#include "ui_addnewtorrentdialog.h"
++#include "base/bittorrent/smartfileselection.h"
+ #include "ui_addnewtorrentdialog.h"
  
  namespace
  {
-@@ -79,6 +82,8 @@
  #define SETTINGS_KEY(name) u"AddNewTorrentDialog/" name
      const QString KEY_SAVEPATHHISTORY = SETTINGS_KEY(u"SavePathHistory"_s);
--    const QString KEY_DOWNLOADPATHHISTORY = SETTINGS_KEY(u"DownloadPathHistory"_s);
-+    const QString KEY_DOWNLOADPATHHISTORY = SETTINGS_KEY(u"DownloadPathHistory"_s);
+     const QString KEY_DOWNLOADPATHHISTORY = SETTINGS_KEY(u"DownloadPathHistory"_s);
 +    const QString KEY_SMART_SELECTION = SETTINGS_KEY(u"SmartFileSelection"_s);
 +    const QString KEY_SMART_RATIO = SETTINGS_KEY(u"SmartFileSelectionRatio"_s);
  
      // just a shortcut
      inline SettingsStorage *settings()
-@@ -279,7 +284,19 @@
-     });
+@@ -280,6 +285,18 @@ AddNewTorrentDialog::AddNewTorrentDialog(const BitTorrent::TorrentDescriptor &to
      connect(m_filterLine, &LineEdit::textUpdated, this, &AddNewTorrentDialog::setContentFilterPattern);
      connect(m_ui->buttonSelectAll, &QPushButton::clicked, m_ui->contentTreeView, &TorrentContentWidget::checkAll);
--    connect(m_ui->buttonSelectNone, &QPushButton::clicked, m_ui->contentTreeView, &TorrentContentWidget::checkNone);
-+    connect(m_ui->buttonSelectNone, &QPushButton::clicked, m_ui->contentTreeView, &TorrentContentWidget::checkNone);
+     connect(m_ui->buttonSelectNone, &QPushButton::clicked, m_ui->contentTreeView, &TorrentContentWidget::checkNone);
 +    m_ui->smartSelectionCheckBox->setChecked(settings()->loadValue<bool>(KEY_SMART_SELECTION, true));
 +    m_ui->smartSelectionRatio->setValue(std::clamp(settings()->loadValue<int>(KEY_SMART_RATIO, 65), 1, 100));
 +    m_ui->smartSelectionRatio->setEnabled(m_ui->smartSelectionCheckBox->isChecked());
@@ -53,30 +172,24 @@ diff --git a/src/gui/addnewtorrentdialog.cpp b/src/gui/addnewtorrentdialog.cpp
      connect(Preferences::instance(), &Preferences::changed, this, []
      {
          const int length = Preferences::instance()->addNewTorrentDialogSavePathHistoryLength();
-@@ -875,7 +892,8 @@
+@@ -875,11 +892,13 @@ void AddNewTorrentDialog::setupTreeview()
      if (addTorrentParams.filePaths.isEmpty())
          addTorrentParams.filePaths = torrentInfo.filePaths();
  
--    if (addTorrentParams.filePriorities.isEmpty())
--    {
 +    bool useSmartSelection = false;
-+    if (addTorrentParams.filePriorities.isEmpty())
-+    {
+     if (addTorrentParams.filePriorities.isEmpty())
+     {
          lt::add_torrent_params p = torrentDescr.ltAddTorrentParams();
          if (p.file_priorities.empty())
-@@ -882,5 +900,6 @@
          {
--            // Use qBittorrent default priority rather than libtorrent's (4)
 +            useSmartSelection = m_ui->smartSelectionCheckBox->isChecked();
-+            // Use qBittorrent default priority rather than libtorrent's (4)
+             // Use qBittorrent default priority rather than libtorrent's (4)
              addTorrentParams.filePriorities.resize(torrentInfo.filesCount(), BitTorrent::DownloadPriority::Normal);
          }
-         else
-@@ -910,7 +929,15 @@
+@@ -910,6 +929,14 @@ void AddNewTorrentDialog::setupTreeview()
          m_contentAdaptor->prioritizeFiles(priorities);
      }
  
--    m_ui->contentTreeView->setContentHandler(m_contentAdaptor.get());
 +    if (useSmartSelection)
 +    {
 +        auto priorities = m_contentAdaptor->filePriorities();
@@ -85,19 +198,16 @@ diff --git a/src/gui/addnewtorrentdialog.cpp b/src/gui/addnewtorrentdialog.cpp
 +        m_contentAdaptor->prioritizeFiles(priorities);
 +    }
 +
-+    m_ui->contentTreeView->setContentHandler(m_contentAdaptor.get());
+     m_ui->contentTreeView->setContentHandler(m_contentAdaptor.get());
  
      m_filterLine->blockSignals(false);
- 
 diff --git a/src/gui/addnewtorrentdialog.ui b/src/gui/addnewtorrentdialog.ui
 --- a/src/gui/addnewtorrentdialog.ui
 +++ b/src/gui/addnewtorrentdialog.ui
-@@ -518,8 +518,40 @@
+@@ -518,6 +518,38 @@
                 </property>
                </widget>
               </item>
--             <item>
--              <spacer name="horizontalSpacer_6">
 +             <item>
 +              <widget class="QCheckBox" name="smartSelectionCheckBox">
 +               <property name="text">
@@ -130,42 +240,13 @@ diff --git a/src/gui/addnewtorrentdialog.ui b/src/gui/addnewtorrentdialog.ui
 +               </property>
 +              </widget>
 +             </item>
-+             <item>
-+              <spacer name="horizontalSpacer_6">
+              <item>
+               <spacer name="horizontalSpacer_6">
                 <property name="orientation">
-                 <enum>Qt::Orientation::Horizontal</enum>
-                </property>
 diff --git a/src/gui/smartfileselection.h b/src/gui/smartfileselection.h
 new file mode 100644
 --- /dev/null
 +++ b/src/gui/smartfileselection.h
-@@ -0,0 +1,29 @@
-+// SPDX-License-Identifier: GPL-2.0-or-later
+@@ -0,0 +1,2 @@
 +#pragma once
-+
-+#include <algorithm>
-+#include <cstdint>
-+
-+namespace SmartFileSelection
-+{
-+    // Preserve excluded files and existing priority levels of retained files.
-+    template <typename Priorities, typename SizeAt, typename Priority>
-+    void apply(Priorities &priorities, SizeAt sizeAt, Priority ignored, int percent)
-+    {
-+        if (priorities.size() <= 1)
-+            return;
-+        percent = std::clamp(percent, 1, 100);
-+        std::int64_t largest = 0;
-+        for (int i = 0; i < priorities.size(); ++i)
-+            if (priorities[i] > ignored)
-+                largest = std::max(largest, static_cast<std::int64_t>(sizeAt(i)));
-+        if (largest <= 0)
-+            return;
-+        // Integer ceiling, without overflowing for large files.
-+        const auto threshold = (largest / 100) * percent
-+            + ((largest % 100) * percent + 99) / 100;
-+        for (int i = 0; i < priorities.size(); ++i)
-+            if (sizeAt(i) < threshold)
-+                priorities[i] = ignored;
-+    }
-+}
++#include "base/bittorrent/smartfileselection.h"
