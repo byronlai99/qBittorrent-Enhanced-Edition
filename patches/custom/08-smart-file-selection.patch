@@ -264,6 +264,15 @@ diff --git a/src/gui/properties/propertieswidget.cpp b/src/gui/properties/proper
  #include "base/bittorrent/session.h"
  #include "base/bittorrent/torrent.h"
  #include "base/path.h"
+@@ -84,7 +88,7 @@ PropertiesWidget::PropertiesWidget(QWidget *parent)
+     m_contentFilterLine->setContextMenuPolicy(Qt::CustomContextMenu);
+     connect(m_contentFilterLine, &QWidget::customContextMenuRequested, this, &PropertiesWidget::showContentFilterContextMenu);
+     connect(m_contentFilterLine, &LineEdit::textUpdated, this, &PropertiesWidget::setContentFilterPattern);
+-    m_ui->contentFilterLayout->insertWidget(3, m_contentFilterLine);
++    m_ui->contentFilterLayout->insertWidget(m_ui->contentFilterLayout->indexOf(m_ui->smartSelectRatio) + 1, m_contentFilterLine);
+ 
+     m_ui->filesList->setContentDragAllowed(true);
+     m_ui->filesList->setDoubleClickAction(TorrentContentWidget::DoubleClickAction::Open);
 @@ -93,6 +97,22 @@ PropertiesWidget::PropertiesWidget(QWidget *parent)
      // SIGNAL/SLOTS
      connect(m_ui->selectAllButton, &QPushButton::clicked, m_ui->filesList, &TorrentContentWidget::checkAll);
