@@ -94,7 +94,22 @@ jobs:
             --overlay-triplets="${{ env.vcpkg_path }}/triplets_overlay" `
             $packages
 
+      - name: Identify dependency toolchain
+        id: toolchain
+        run: |
+          $compiler = (Get-Item (Get-Command cl.exe).Source).VersionInfo.FileVersion
+          $vcpkg = git -C "${{ env.vcpkg_path }}" rev-parse HEAD
+          "id=$compiler-$vcpkg" >> $env:GITHUB_OUTPUT
+
+      - name: Cache Boost
+        id: boost-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.boost_path }}
+          key: boost-1.86.0-x64-${{ steps.toolchain.outputs.id }}-${{ hashFiles('.github/workflows/ci_windows.yaml') }}
+
       - name: Install boost
+        if: steps.boost-cache.outputs.cache-hit != 'true'
         run: |
           $boost_url="https://archives.boost.io/release/${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}/source/boost_${{ matrix.libtorrent.boost_major_version }}_${{ matrix.libtorrent.boost_minor_version }}_${{ matrix.libtorrent.boost_patch_version }}.tar.gz"
           $boost_url2="https://sourceforge.net/projects/boost/files/boost/${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}/boost_${{ matrix.libtorrent.boost_major_version }}_${{ matrix.libtorrent.boost_minor_version }}_${{ matrix.libtorrent.boost_patch_version }}.tar.gz"
@@ -123,7 +138,17 @@ jobs:
           modules: qtimageformats
           cache: true
 
+      - name: Cache libtorrent
+        id: libtorrent-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.libtorrent_path }}/install
+            ${{ env.libtorrent_path }}/build/compile_commands.json
+          key: libtorrent-1.2.20-boost-1.86.0-x64-${{ steps.toolchain.outputs.id }}-${{ hashFiles('.github/workflows/ci_windows.yaml') }}
+
       - name: Install libtorrent
+        if: steps.libtorrent-cache.outputs.cache-hit != 'true'
         run: |
           git clone `
             --branch v${{ matrix.libtorrent.version }} `
@@ -152,7 +177,12 @@ jobs:
           cmake --build build
           cmake --install build
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
       - name: Build qBittorrent
+        env:
+          SCCACHE_GHA_ENABLED: "true"
         run: |
           $env:CXXFLAGS+="/DQT_FORCE_ASSERTS /WX"
           cmake `
@@ -163,14 +193,16 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="${{ env.vcpkg_path }}/scripts/buildsystems/vcpkg.cmake" `
             -DBOOST_ROOT="${{ env.boost_path }}/lib/cmake" `
             -DLibtorrentRasterbar_DIR="${{ env.libtorrent_path }}/install/lib/cmake/LibtorrentRasterbar" `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
             -DMSVC_RUNTIME_DYNAMIC=ON `
             -DTESTING=ON `
             -DVCPKG_TARGET_TRIPLET=${{ matrix.config.arch }}-windows-static-md-release `
             -DVERBOSE_CONFIGURE=ON `
             --graphviz=build/target_graph.dot
-          cmake --build build --target qbt_update_translations
           cmake --build build
           cmake --build build --target check
+          sccache --show-stats
 
       - name: Prepare build artifacts
         run: |
@@ -221,24 +253,3 @@ jobs:
         with:
           name: qBittorrent-CI_Windows-${{ matrix.config.arch }}_libtorrent-${{ matrix.libtorrent.version }}
           path: upload
-
-      - name: Install NSIS
-        uses: repolevedavaj/install-nsis@65a75ea79c3d1ddde868e98b7f9447e2e623401c # v1.3.0
-        with:
-          nsis-version: '3.12'
-
-      - name: Create installer
-        run: |
-          7z x -o"dist/windows/" "dist/windows/NSISPlugins.zip"
-          makensis `
-            /DQBT_CPU_ARCH="${{ matrix.config.arch }}" `
-            /DQBT_DIST_DIR="../../upload/qBittorrent" `
-            /WX `
-            dist/windows/qbittorrent.nsi
-          move "dist/windows/qbittorrent_*_setup.exe" "qBittorrent-CI_Windows-${{ matrix.config.arch }}_libtorrent-${{ matrix.libtorrent.version }}-setup.exe"
-
-      - name: Upload installer
-        uses: actions/upload-artifact@v7
-        with:
-          archive: false
-          path: qBittorrent-CI_Windows-${{ matrix.config.arch }}_libtorrent-${{ matrix.libtorrent.version }}-setup.exe
