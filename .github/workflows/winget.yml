@@ -1,7 +1,11 @@
 name: Publish to WinGet
 on:
-  release:
-    types: [released]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag
+        required: true
+        type: string
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -13,7 +17,7 @@ jobs:
           version=${RELEASE_TAG#release-}
           echo "version=$version" >> $GITHUB_OUTPUT
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
       - uses: vedantmgoyal9/winget-releaser@main
         with:
           identifier: c0re100.qBittorrent-Enhanced-Edition

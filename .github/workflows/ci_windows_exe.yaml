@@ -2,8 +2,13 @@ name: CI - Windows (EXE Only)
 
 on:
   push:
-    paths-ignore:
-      - '**/*.md'
+    paths:
+      - 'src/**'
+      - 'test/**'
+      - 'cmake/**'
+      - 'dist/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/ci_windows_exe.yaml'
   workflow_dispatch:
 
 permissions: {}
