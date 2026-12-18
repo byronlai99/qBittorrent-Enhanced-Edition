@@ -105,6 +105,8 @@
 #include "customstorage.h"
 #include "dbresumedatastorage.h"
 #include "downloadpriority.h"
+#include "base/settingsstorage.h"
+#include "smartfileselection.h"
 #include "extensiondata.h"
 #include "filesearcher.h"
 #include "filterparserthread.h"
@@ -1735,6 +1737,8 @@ void SessionImpl::processNextResumeData(ResumeSessionContext *context)
         return true;
     });
 
+    if (resumeData.smartSelectionRatio > 0 && !resumeData.ltAddTorrentParams.ti)
+        resumeData.ltAddTorrentParams.flags |= lt::torrent_flags::stop_when_ready;
     resumeData.ltAddTorrentParams.userdata = LTClientData(new ExtensionData);
 #ifndef QBT_USES_LIBTORRENT2
     resumeData.ltAddTorrentParams.storage = customStorageConstructor;
@@ -2998,6 +3002,10 @@ bool SessionImpl::addTorrent_impl(const TorrentDescriptor &torrentDescr, const A
     LoadTorrentParams loadTorrentParams = initLoadTorrentParams(addTorrentParams);
     lt::add_torrent_params &p = loadTorrentParams.ltAddTorrentParams;
     p = torrentDescr.ltAddTorrentParams();
+    const bool smartSelection = !addTorrentParams.seedMode && addTorrentParams.filePriorities.isEmpty()
+            && p.file_priorities.empty() && SettingsStorage::instance()->loadValue<bool>(u"AddNewTorrentDialog/SmartFileSelection"_s, true);
+    const int smartRatio = std::clamp(SettingsStorage::instance()->loadValue<int>(u"AddNewTorrentDialog/SmartFileSelectionRatio"_s, 65), 1, 100);
+    loadTorrentParams.smartSelectionRatio = (!hasMetadata && smartSelection) ? smartRatio : 0;
 
     const bool useAutoTMM = loadTorrentParams.useAutoTMM;
     const Path actualSavePath = useAutoTMM ? categorySavePath(loadTorrentParams.category) : loadTorrentParams.savePath;
@@ -3060,6 +3068,14 @@ bool SessionImpl::addTorrent_impl(const TorrentDescriptor &torrentDescr, const A
         {
             // Check file name blacklist when priorities are not explicitly set
             applyFilenameFilter(filePaths, filePriorities);
+        }
+
+        if (smartSelection)
+        {
+            if (filePriorities.isEmpty())
+                filePriorities.resize(torrentInfo.filesCount(), DownloadPriority::Normal);
+            SmartFileSelection::apply(filePriorities, [&torrentInfo](int i) { return torrentInfo.fileSize(i); }
+                    , DownloadPriority::Ignored, smartRatio);
         }
 
         if (!loadTorrentParams.hasFinishedStatus)
@@ -3148,6 +3164,9 @@ bool SessionImpl::addTorrent_impl(const TorrentDescriptor &torrentDescr, const A
         p.flags &= ~lt::torrent_flags::auto_managed;
     else
         p.flags |= lt::torrent_flags::auto_managed;
+
+    if (loadTorrentParams.smartSelectionRatio > 0)
+        p.flags |= lt::torrent_flags::stop_when_ready;
 
     p.flags |= lt::torrent_flags::duplicate_is_error;
 

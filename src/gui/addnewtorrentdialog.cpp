@@ -46,6 +46,8 @@
 #include <QPushButton>
 #include <QShortcut>
 #include <QSignalBlocker>
+#include <QSpinBox>
+#include <QCheckBox>
 #include <QSize>
 #include <QString>
 #include <QUrl>
@@ -72,6 +74,7 @@
 #include "lineedit.h"
 #include "torrenttagsdialog.h"
 
+#include "base/bittorrent/smartfileselection.h"
 #include "ui_addnewtorrentdialog.h"
 
 namespace
@@ -79,6 +82,8 @@ namespace
 #define SETTINGS_KEY(name) u"AddNewTorrentDialog/" name
     const QString KEY_SAVEPATHHISTORY = SETTINGS_KEY(u"SavePathHistory"_s);
     const QString KEY_DOWNLOADPATHHISTORY = SETTINGS_KEY(u"DownloadPathHistory"_s);
+    const QString KEY_SMART_SELECTION = SETTINGS_KEY(u"SmartFileSelection"_s);
+    const QString KEY_SMART_RATIO = SETTINGS_KEY(u"SmartFileSelectionRatio"_s);
 
     // just a shortcut
     inline SettingsStorage *settings()
@@ -280,6 +285,18 @@ AddNewTorrentDialog::AddNewTorrentDialog(const BitTorrent::TorrentDescriptor &to
     connect(m_filterLine, &LineEdit::textUpdated, this, &AddNewTorrentDialog::setContentFilterPattern);
     connect(m_ui->buttonSelectAll, &QPushButton::clicked, m_ui->contentTreeView, &TorrentContentWidget::checkAll);
     connect(m_ui->buttonSelectNone, &QPushButton::clicked, m_ui->contentTreeView, &TorrentContentWidget::checkNone);
+    m_ui->smartSelectionCheckBox->setChecked(settings()->loadValue<bool>(KEY_SMART_SELECTION, true));
+    m_ui->smartSelectionRatio->setValue(std::clamp(settings()->loadValue<int>(KEY_SMART_RATIO, 65), 1, 100));
+    m_ui->smartSelectionRatio->setEnabled(m_ui->smartSelectionCheckBox->isChecked());
+    connect(m_ui->smartSelectionCheckBox, &QCheckBox::toggled, this, [this](bool enabled)
+    {
+        settings()->storeValue(KEY_SMART_SELECTION, enabled);
+        m_ui->smartSelectionRatio->setEnabled(enabled);
+    });
+    connect(m_ui->smartSelectionRatio, &QSpinBox::valueChanged, this, [](int value)
+    {
+        settings()->storeValue(KEY_SMART_RATIO, value);
+    });
     connect(Preferences::instance(), &Preferences::changed, this, []
     {
         const int length = Preferences::instance()->addNewTorrentDialogSavePathHistoryLength();
@@ -875,11 +892,13 @@ void AddNewTorrentDialog::setupTreeview()
     if (addTorrentParams.filePaths.isEmpty())
         addTorrentParams.filePaths = torrentInfo.filePaths();
 
+    bool useSmartSelection = false;
     if (addTorrentParams.filePriorities.isEmpty())
     {
         lt::add_torrent_params p = torrentDescr.ltAddTorrentParams();
         if (p.file_priorities.empty())
         {
+            useSmartSelection = m_ui->smartSelectionCheckBox->isChecked();
             // Use qBittorrent default priority rather than libtorrent's (4)
             addTorrentParams.filePriorities.resize(torrentInfo.filesCount(), BitTorrent::DownloadPriority::Normal);
         }
@@ -907,6 +926,14 @@ void AddNewTorrentDialog::setupTreeview()
         // Check file name blacklist for torrents that are manually added
         QList<BitTorrent::DownloadPriority> priorities = m_contentAdaptor->filePriorities();
         BitTorrent::Session::instance()->applyFilenameFilter(m_contentAdaptor->filePaths(), priorities);
+        m_contentAdaptor->prioritizeFiles(priorities);
+    }
+
+    if (useSmartSelection)
+    {
+        auto priorities = m_contentAdaptor->filePriorities();
+        SmartFileSelection::apply(priorities, [&torrentInfo](int index) { return torrentInfo.fileSize(index); }
+                , BitTorrent::DownloadPriority::Ignored, m_ui->smartSelectionRatio->value());
         m_contentAdaptor->prioritizeFiles(priorities);
     }
 

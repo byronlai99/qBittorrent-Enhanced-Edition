@@ -68,6 +68,7 @@
 #include "base/utils/string.h"
 #include "common.h"
 #include "downloadpriority.h"
+#include "smartfileselection.h"
 #include "extensiondata.h"
 #include "filesearcher.h"
 #include "loadtorrentparams.h"
@@ -322,6 +323,7 @@ TorrentImpl::TorrentImpl(SessionImpl *session, const lt::torrent_handle &nativeH
     , m_operatingMode {params.operatingMode}
     , m_contentLayout {params.contentLayout}
     , m_hasFinishedStatus {params.hasFinishedStatus}
+    , m_smartSelectionRatio {params.smartSelectionRatio}
     , m_hasFirstLastPiecePriority {params.firstLastPiecePriority}
     , m_useAutoTMM {params.useAutoTMM}
     , m_isStopped {params.stopped}
@@ -1926,6 +1928,13 @@ void TorrentImpl::endReceivedMetadataHandling(const Path &savePath, const PathLi
     }
 
     m_session->applyFilenameFilter(m_filePaths, m_filePriorities);
+    if (m_smartSelectionRatio > 0)
+    {
+        SmartFileSelection::apply(m_filePriorities, [this](int i) { return m_torrentInfo.fileSize(i); }
+                , DownloadPriority::Ignored, m_smartSelectionRatio);
+        p.flags &= ~lt::torrent_flags::stop_when_ready;
+        m_smartSelectionRatio = 0;
+    }
     for (qsizetype i = 0; i < m_filePriorities.size(); ++i)
         p.file_priorities[LT::toUnderlyingType(nativeIndexes[i])] = LT::toNative(m_filePriorities[i]);
 
@@ -2341,6 +2350,7 @@ void TorrentImpl::prepareResumeData(lt::add_torrent_params params)
         .useAutoTMM = m_useAutoTMM,
         .firstLastPiecePriority = m_hasFirstLastPiecePriority,
         .hasFinishedStatus = m_hasFinishedStatus,
+        .smartSelectionRatio = m_smartSelectionRatio,
         .stopped = m_isStopped,
         .stopCondition = m_stopCondition,
         .addToQueueTop = false,
