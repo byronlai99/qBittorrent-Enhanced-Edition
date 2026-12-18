@@ -1,0 +1,25 @@
+name: Verify Smart File Selection
+on:
+  push:
+    branches: [dev-smart-file-selection]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test selection algorithm
+        run: |
+          g++ -std=c++17 -I. test/smartfileselection_standalone.cpp -o /tmp/smart-selection
+          /tmp/smart-selection
+      - name: Verify modular patch reconstructs source
+        run: |
+          git fetch origin maintenance/modular-enhancements
+          git worktree add --detach /tmp/smart-base FETCH_HEAD
+          git -C /tmp/smart-base apply --check "$GITHUB_WORKSPACE/patches/custom/08-smart-file-selection.patch"
+          git -C /tmp/smart-base apply "$GITHUB_WORKSPACE/patches/custom/08-smart-file-selection.patch"
+          for file in src/gui/smartfileselection.h src/gui/addnewtorrentdialog.cpp src/gui/addnewtorrentdialog.ui; do
+            cmp "$file" "/tmp/smart-base/$file"
+          done
