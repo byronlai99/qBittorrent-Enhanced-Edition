@@ -1,6 +1,6 @@
 #include <cassert>
 #include <vector>
-#include "src/gui/smartfileselection.h"
+#include "src/base/bittorrent/smartfileselection.h"
 int main()
 {
     auto check = [](std::vector<long long> sizes, std::vector<int> priorities, int ratio, std::vector<int> expected)
