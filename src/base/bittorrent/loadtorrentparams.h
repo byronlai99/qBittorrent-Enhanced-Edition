@@ -56,6 +56,7 @@ namespace BitTorrent
         bool useAutoTMM = false;
         bool firstLastPiecePriority = false;
         bool hasFinishedStatus = false;
+        int smartSelectionRatio = 0;
         bool stopped = false;
         Torrent::StopCondition stopCondition = Torrent::StopCondition::None;
 
