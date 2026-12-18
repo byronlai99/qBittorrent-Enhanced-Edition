@@ -1737,6 +1737,8 @@ void SessionImpl::processNextResumeData(ResumeSessionContext *context)
         return true;
     });
 
+    if (resumeData.smartSelectionRatio > 0 && !resumeData.ltAddTorrentParams.ti)
+        resumeData.ltAddTorrentParams.flags |= lt::torrent_flags::stop_when_ready;
     resumeData.ltAddTorrentParams.userdata = LTClientData(new ExtensionData);
 #ifndef QBT_USES_LIBTORRENT2
     resumeData.ltAddTorrentParams.storage = customStorageConstructor;
@@ -3002,7 +3004,7 @@ bool SessionImpl::addTorrent_impl(const TorrentDescriptor &torrentDescr, const A
     p = torrentDescr.ltAddTorrentParams();
     const bool smartSelection = !addTorrentParams.seedMode && addTorrentParams.filePriorities.isEmpty()
             && p.file_priorities.empty() && SettingsStorage::instance()->loadValue<bool>(u"AddNewTorrentDialog/SmartFileSelection"_s, true);
-    const int smartRatio = SettingsStorage::instance()->loadValue<int>(u"AddNewTorrentDialog/SmartFileSelectionRatio"_s, 65);
+    const int smartRatio = std::clamp(SettingsStorage::instance()->loadValue<int>(u"AddNewTorrentDialog/SmartFileSelectionRatio"_s, 65), 1, 100);
     loadTorrentParams.smartSelectionRatio = (!hasMetadata && smartSelection) ? smartRatio : 0;
 
     const bool useAutoTMM = loadTorrentParams.useAutoTMM;
@@ -3162,6 +3164,9 @@ bool SessionImpl::addTorrent_impl(const TorrentDescriptor &torrentDescr, const A
         p.flags &= ~lt::torrent_flags::auto_managed;
     else
         p.flags |= lt::torrent_flags::auto_managed;
+
+    if (loadTorrentParams.smartSelectionRatio > 0)
+        p.flags |= lt::torrent_flags::stop_when_ready;
 
     p.flags |= lt::torrent_flags::duplicate_is_error;
 

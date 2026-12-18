@@ -1134,6 +1134,13 @@
           </widget>
          </item>
          <item>
+          <widget class="QPushButton" name="smartSelectButton">
+           <property name="text">
+            <string>Smart Select</string>
+           </property>
+          </widget>
+         </item>
+         <item>
           <spacer name="horizontalSpacer">
            <property name="orientation">
             <enum>Qt::Orientation::Horizontal</enum>

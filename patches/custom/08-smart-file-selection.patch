@@ -1,3 +1,104 @@
+diff --git a/src/base/bittorrent/bencoderesumedatastorage.cpp b/src/base/bittorrent/bencoderesumedatastorage.cpp
+--- a/src/base/bittorrent/bencoderesumedatastorage.cpp
++++ b/src/base/bittorrent/bencoderesumedatastorage.cpp
+@@ -304,6 +304,7 @@ BitTorrent::LoadResumeDataResult BitTorrent::BencodeResumeDataStorage::loadTorre
+     torrentParams.name = fromLTString(resumeDataRoot.dict_find_string_value("qBt-name"));
+     torrentParams.comment = fromLTString(resumeDataRoot.dict_find_string_value("qBt-comment"));
+     torrentParams.hasFinishedStatus = resumeDataRoot.dict_find_int_value("qBt-seedStatus");
++    torrentParams.smartSelectionRatio = static_cast<int>(resumeDataRoot.dict_find_int_value("qBt-smartSelectionRatio"));
+     torrentParams.firstLastPiecePriority = resumeDataRoot.dict_find_int_value("qBt-firstLastPiecePriority");
+ 
+     const lt::string_view ratioLimitString = resumeDataRoot.dict_find_string_value("qBt-ratioLimit");
+@@ -424,7 +425,8 @@ BitTorrent::LoadResumeDataResult BitTorrent::BencodeResumeDataStorage::loadTorre
+     if (p.flags & lt::torrent_flags::stop_when_ready)
+     {
+         p.flags &= ~lt::torrent_flags::stop_when_ready;
+-        torrentParams.stopCondition = Torrent::StopCondition::FilesChecked;
++        if (torrentParams.smartSelectionRatio <= 0)
++            torrentParams.stopCondition = Torrent::StopCondition::FilesChecked;
+     }
+ 
+     const bool hasMetadata = (p.ti && p.ti->is_valid());
+@@ -580,6 +582,7 @@ namespace
+         data["qBt-name"] = m_resumeData.name.toStdString();
+         data["qBt-comment"] = m_resumeData.comment.toStdString();
+         data["qBt-seedStatus"] = m_resumeData.hasFinishedStatus;
++        data["qBt-smartSelectionRatio"] = m_resumeData.smartSelectionRatio;
+         data["qBt-contentLayout"] = Utils::String::fromEnum(m_resumeData.contentLayout).toStdString();
+         data["qBt-firstLastPiecePriority"] = m_resumeData.firstLastPiecePriority;
+         data["qBt-stopCondition"] = Utils::String::fromEnum(m_resumeData.stopCondition).toStdString();
+diff --git a/src/base/bittorrent/dbresumedatastorage.cpp b/src/base/bittorrent/dbresumedatastorage.cpp
+--- a/src/base/bittorrent/dbresumedatastorage.cpp
++++ b/src/base/bittorrent/dbresumedatastorage.cpp
+@@ -72,7 +72,7 @@ namespace
+ {
+     const QString DB_CONNECTION_NAME = u"ResumeDataStorage"_s;
+ 
+-    const int DB_VERSION = 10;
++    const int DB_VERSION = 11;
+ 
+     const QString DB_TABLE_META = u"meta"_s;
+     const QString DB_TABLE_TORRENTS = u"torrents"_s;
+@@ -149,6 +149,7 @@ namespace
+     const Column DB_COLUMN_HAS_SEED_STATUS = makeColumn(u"has_seed_status"_s);
+     const Column DB_COLUMN_OPERATING_MODE = makeColumn(u"operating_mode"_s);
+     const Column DB_COLUMN_STOPPED = makeColumn(u"stopped"_s);
++    const Column DB_COLUMN_SMART_SELECTION_RATIO = makeColumn(u"smart_selection_ratio"_s);
+     const Column DB_COLUMN_STOP_CONDITION = makeColumn(u"stop_condition"_s);
+     const Column DB_COLUMN_SSL_CERTIFICATE = makeColumn(u"ssl_certificate"_s);
+     const Column DB_COLUMN_SSL_PRIVATE_KEY = makeColumn(u"ssl_private_key"_s);
+@@ -481,6 +482,7 @@ void BitTorrent::DBResumeDataStorage::createDB() const
+             makeColumnDefinition(DB_COLUMN_HAS_SEED_STATUS, u"INTEGER NOT NULL"_s),
+             makeColumnDefinition(DB_COLUMN_OPERATING_MODE, u"TEXT NOT NULL"_s),
+             makeColumnDefinition(DB_COLUMN_STOPPED, u"INTEGER NOT NULL"_s),
++            makeColumnDefinition(DB_COLUMN_SMART_SELECTION_RATIO, u"INTEGER NOT NULL DEFAULT 0"_s),
+             makeColumnDefinition(DB_COLUMN_STOP_CONDITION, u"TEXT NOT NULL DEFAULT `None`"_s),
+             makeColumnDefinition(DB_COLUMN_SSL_CERTIFICATE, u"TEXT"_s),
+             makeColumnDefinition(DB_COLUMN_SSL_PRIVATE_KEY, u"TEXT"_s),
+@@ -535,6 +537,9 @@ void BitTorrent::DBResumeDataStorage::updateDB(const int fromVersion) const
+                 throw RuntimeError(query.lastError().text());
+         };
+ 
++        if (fromVersion <= 10)
++            addColumn(DB_TABLE_TORRENTS, DB_COLUMN_SMART_SELECTION_RATIO, u"INTEGER NOT NULL DEFAULT 0"_s);
++
+         if (fromVersion <= 1)
+             addColumn(DB_TABLE_TORRENTS, DB_COLUMN_DOWNLOAD_PATH, u"TEXT"_s);
+ 
+@@ -641,6 +646,7 @@ LoadResumeDataResult DBResumeDataStorage::parseQueryResultRow(const QSqlQuery &q
+         const QStringList tagList = tagsData.split(u',');
+         resumeData.tags.insert(tagList.cbegin(), tagList.cend());
+     }
++    resumeData.smartSelectionRatio = query.value(DB_COLUMN_SMART_SELECTION_RATIO.name).toInt();
+     resumeData.hasFinishedStatus = query.value(DB_COLUMN_HAS_SEED_STATUS.name).toBool();
+     resumeData.firstLastPiecePriority = query.value(DB_COLUMN_HAS_OUTER_PIECES_PRIORITY.name).toBool();
+     resumeData.shareLimits = {
+@@ -724,7 +730,8 @@ LoadResumeDataResult DBResumeDataStorage::parseQueryResultRow(const QSqlQuery &q
+     if (p.flags & lt::torrent_flags::stop_when_ready)
+     {
+         p.flags &= ~lt::torrent_flags::stop_when_ready;
+-        resumeData.stopCondition = Torrent::StopCondition::FilesChecked;
++        if (resumeData.smartSelectionRatio <= 0)
++            resumeData.stopCondition = Torrent::StopCondition::FilesChecked;
+     }
+ 
+     return resumeData;
+@@ -877,6 +884,7 @@ namespace
+             DB_COLUMN_HAS_SEED_STATUS,
+             DB_COLUMN_OPERATING_MODE,
+             DB_COLUMN_STOPPED,
++            DB_COLUMN_SMART_SELECTION_RATIO,
+             DB_COLUMN_STOP_CONDITION,
+             DB_COLUMN_SSL_CERTIFICATE,
+             DB_COLUMN_SSL_PRIVATE_KEY,
+@@ -946,6 +954,7 @@ namespace
+             query.bindValue(DB_COLUMN_HAS_SEED_STATUS.placeholder, m_resumeData.hasFinishedStatus);
+             query.bindValue(DB_COLUMN_OPERATING_MODE.placeholder, Utils::String::fromEnum(m_resumeData.operatingMode));
+             query.bindValue(DB_COLUMN_STOPPED.placeholder, m_resumeData.stopped);
++            query.bindValue(DB_COLUMN_SMART_SELECTION_RATIO.placeholder, m_resumeData.smartSelectionRatio);
+             query.bindValue(DB_COLUMN_STOP_CONDITION.placeholder, Utils::String::fromEnum(m_resumeData.stopCondition));
+             query.bindValue(DB_COLUMN_SSL_CERTIFICATE.placeholder, QString::fromLatin1(m_resumeData.sslParameters.certificate.toPem()));
+             query.bindValue(DB_COLUMN_SSL_PRIVATE_KEY.placeholder, QString::fromLatin1(m_resumeData.sslParameters.privateKey.toPem()));
 diff --git a/src/base/bittorrent/loadtorrentparams.h b/src/base/bittorrent/loadtorrentparams.h
 --- a/src/base/bittorrent/loadtorrentparams.h
 +++ b/src/base/bittorrent/loadtorrentparams.h
@@ -21,18 +122,27 @@ diff --git a/src/base/bittorrent/sessionimpl.cpp b/src/base/bittorrent/sessionim
  #include "extensiondata.h"
  #include "filesearcher.h"
  #include "filterparserthread.h"
-@@ -2998,6 +3000,10 @@ bool SessionImpl::addTorrent_impl(const TorrentDescriptor &torrentDescr, const A
+@@ -1735,6 +1737,8 @@ void SessionImpl::processNextResumeData(ResumeSessionContext *context)
+         return true;
+     });
+ 
++    if (resumeData.smartSelectionRatio > 0 && !resumeData.ltAddTorrentParams.ti)
++        resumeData.ltAddTorrentParams.flags |= lt::torrent_flags::stop_when_ready;
+     resumeData.ltAddTorrentParams.userdata = LTClientData(new ExtensionData);
+ #ifndef QBT_USES_LIBTORRENT2
+     resumeData.ltAddTorrentParams.storage = customStorageConstructor;
+@@ -2998,6 +3002,10 @@ bool SessionImpl::addTorrent_impl(const TorrentDescriptor &torrentDescr, const A
      LoadTorrentParams loadTorrentParams = initLoadTorrentParams(addTorrentParams);
      lt::add_torrent_params &p = loadTorrentParams.ltAddTorrentParams;
      p = torrentDescr.ltAddTorrentParams();
 +    const bool smartSelection = !addTorrentParams.seedMode && addTorrentParams.filePriorities.isEmpty()
 +            && p.file_priorities.empty() && SettingsStorage::instance()->loadValue<bool>(u"AddNewTorrentDialog/SmartFileSelection"_s, true);
-+    const int smartRatio = SettingsStorage::instance()->loadValue<int>(u"AddNewTorrentDialog/SmartFileSelectionRatio"_s, 65);
++    const int smartRatio = std::clamp(SettingsStorage::instance()->loadValue<int>(u"AddNewTorrentDialog/SmartFileSelectionRatio"_s, 65), 1, 100);
 +    loadTorrentParams.smartSelectionRatio = (!hasMetadata && smartSelection) ? smartRatio : 0;
  
      const bool useAutoTMM = loadTorrentParams.useAutoTMM;
      const Path actualSavePath = useAutoTMM ? categorySavePath(loadTorrentParams.category) : loadTorrentParams.savePath;
-@@ -3062,6 +3068,14 @@ bool SessionImpl::addTorrent_impl(const TorrentDescriptor &torrentDescr, const A
+@@ -3062,6 +3070,14 @@ bool SessionImpl::addTorrent_impl(const TorrentDescriptor &torrentDescr, const A
              applyFilenameFilter(filePaths, filePriorities);
          }
  
@@ -47,6 +157,16 @@ diff --git a/src/base/bittorrent/sessionimpl.cpp b/src/base/bittorrent/sessionim
          if (!loadTorrentParams.hasFinishedStatus)
              needFindIncompleteFiles = true;
  
+@@ -3149,6 +3165,9 @@ bool SessionImpl::addTorrent_impl(const TorrentDescriptor &torrentDescr, const A
+     else
+         p.flags |= lt::torrent_flags::auto_managed;
+ 
++    if (loadTorrentParams.smartSelectionRatio > 0)
++        p.flags |= lt::torrent_flags::stop_when_ready;
++
+     p.flags |= lt::torrent_flags::duplicate_is_error;
+ 
+     p.added_time = std::time(nullptr);
 diff --git a/src/base/bittorrent/smartfileselection.h b/src/base/bittorrent/smartfileselection.h
 new file mode 100644
 --- /dev/null
@@ -100,7 +220,7 @@ diff --git a/src/base/bittorrent/torrentimpl.cpp b/src/base/bittorrent/torrentim
      , m_hasFirstLastPiecePriority {params.firstLastPiecePriority}
      , m_useAutoTMM {params.useAutoTMM}
      , m_isStopped {params.stopped}
-@@ -1926,6 +1928,12 @@ void TorrentImpl::endReceivedMetadataHandling(const Path &savePath, const PathLi
+@@ -1926,6 +1928,13 @@ void TorrentImpl::endReceivedMetadataHandling(const Path &savePath, const PathLi
      }
  
      m_session->applyFilenameFilter(m_filePaths, m_filePriorities);
@@ -108,11 +228,20 @@ diff --git a/src/base/bittorrent/torrentimpl.cpp b/src/base/bittorrent/torrentim
 +    {
 +        SmartFileSelection::apply(m_filePriorities, [this](int i) { return m_torrentInfo.fileSize(i); }
 +                , DownloadPriority::Ignored, m_smartSelectionRatio);
++        p.flags &= ~lt::torrent_flags::stop_when_ready;
 +        m_smartSelectionRatio = 0;
 +    }
      for (qsizetype i = 0; i < m_filePriorities.size(); ++i)
          p.file_priorities[LT::toUnderlyingType(nativeIndexes[i])] = LT::toNative(m_filePriorities[i]);
  
+@@ -2341,6 +2350,7 @@ void TorrentImpl::prepareResumeData(lt::add_torrent_params params)
+         .useAutoTMM = m_useAutoTMM,
+         .firstLastPiecePriority = m_hasFirstLastPiecePriority,
+         .hasFinishedStatus = m_hasFinishedStatus,
++        .smartSelectionRatio = m_smartSelectionRatio,
+         .stopped = m_isStopped,
+         .stopCondition = m_stopCondition,
+         .addToQueueTop = false,
 diff --git a/src/base/bittorrent/torrentimpl.h b/src/base/bittorrent/torrentimpl.h
 --- a/src/base/bittorrent/torrentimpl.h
 +++ b/src/base/bittorrent/torrentimpl.h
@@ -243,6 +372,54 @@ diff --git a/src/gui/addnewtorrentdialog.ui b/src/gui/addnewtorrentdialog.ui
               <item>
                <spacer name="horizontalSpacer_6">
                 <property name="orientation">
+diff --git a/src/gui/properties/propertieswidget.cpp b/src/gui/properties/propertieswidget.cpp
+--- a/src/gui/properties/propertieswidget.cpp
++++ b/src/gui/properties/propertieswidget.cpp
+@@ -43,6 +43,9 @@
+ #include <QUrl>
+ 
+ #include "base/bittorrent/infohash.h"
++#include "base/bittorrent/smartfileselection.h"
++#include "base/bittorrent/downloadpriority.h"
++#include "base/settingsstorage.h"
+ #include "base/bittorrent/session.h"
+ #include "base/bittorrent/torrent.h"
+ #include "base/path.h"
+@@ -93,6 +96,17 @@ PropertiesWidget::PropertiesWidget(QWidget *parent)
+     // SIGNAL/SLOTS
+     connect(m_ui->selectAllButton, &QPushButton::clicked, m_ui->filesList, &TorrentContentWidget::checkAll);
+     connect(m_ui->selectNoneButton, &QPushButton::clicked, m_ui->filesList, &TorrentContentWidget::checkNone);
++    connect(m_ui->smartSelectButton, &QPushButton::clicked, this, [this]
++    {
++        auto *handler = m_ui->filesList->contentHandler();
++        if (!handler || !handler->hasMetadata())
++            return;
++        QList<BitTorrent::DownloadPriority> priorities(handler->filesCount(), BitTorrent::DownloadPriority::Normal);
++        const int ratio = SettingsStorage::instance()->loadValue<int>(u"AddNewTorrentDialog/SmartFileSelectionRatio"_s, 65);
++        SmartFileSelection::apply(priorities, [handler](int i) { return handler->fileSize(i); }, BitTorrent::DownloadPriority::Ignored, ratio);
++        handler->prioritizeFiles(priorities);
++        m_ui->filesList->refresh();
++    });
+     connect(m_ui->listWebSeeds, &QWidget::customContextMenuRequested, this, &PropertiesWidget::displayWebSeedListMenu);
+     connect(m_ui->stackedProperties, &QStackedWidget::currentChanged, this, &PropertiesWidget::loadDynamicData);
+     connect(BitTorrent::Session::instance(), &BitTorrent::Session::torrentSavePathChanged, this, &PropertiesWidget::updateSavePath);
+diff --git a/src/gui/properties/propertieswidget.ui b/src/gui/properties/propertieswidget.ui
+--- a/src/gui/properties/propertieswidget.ui
++++ b/src/gui/properties/propertieswidget.ui
+@@ -1133,6 +1133,13 @@
+            </property>
+           </widget>
+          </item>
++         <item>
++          <widget class="QPushButton" name="smartSelectButton">
++           <property name="text">
++            <string>Smart Select</string>
++           </property>
++          </widget>
++         </item>
+          <item>
+           <spacer name="horizontalSpacer">
+            <property name="orientation">
 diff --git a/src/gui/smartfileselection.h b/src/gui/smartfileselection.h
 new file mode 100644
 --- /dev/null

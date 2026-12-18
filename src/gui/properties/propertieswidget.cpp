@@ -43,6 +43,9 @@
 #include <QUrl>
 
 #include "base/bittorrent/infohash.h"
+#include "base/bittorrent/smartfileselection.h"
+#include "base/bittorrent/downloadpriority.h"
+#include "base/settingsstorage.h"
 #include "base/bittorrent/session.h"
 #include "base/bittorrent/torrent.h"
 #include "base/path.h"
@@ -93,6 +96,17 @@ PropertiesWidget::PropertiesWidget(QWidget *parent)
     // SIGNAL/SLOTS
     connect(m_ui->selectAllButton, &QPushButton::clicked, m_ui->filesList, &TorrentContentWidget::checkAll);
     connect(m_ui->selectNoneButton, &QPushButton::clicked, m_ui->filesList, &TorrentContentWidget::checkNone);
+    connect(m_ui->smartSelectButton, &QPushButton::clicked, this, [this]
+    {
+        auto *handler = m_ui->filesList->contentHandler();
+        if (!handler || !handler->hasMetadata())
+            return;
+        QList<BitTorrent::DownloadPriority> priorities(handler->filesCount(), BitTorrent::DownloadPriority::Normal);
+        const int ratio = SettingsStorage::instance()->loadValue<int>(u"AddNewTorrentDialog/SmartFileSelectionRatio"_s, 65);
+        SmartFileSelection::apply(priorities, [handler](int i) { return handler->fileSize(i); }, BitTorrent::DownloadPriority::Ignored, ratio);
+        handler->prioritizeFiles(priorities);
+        m_ui->filesList->refresh();
+    });
     connect(m_ui->listWebSeeds, &QWidget::customContextMenuRequested, this, &PropertiesWidget::displayWebSeedListMenu);
     connect(m_ui->stackedProperties, &QStackedWidget::currentChanged, this, &PropertiesWidget::loadDynamicData);
     connect(BitTorrent::Session::instance(), &BitTorrent::Session::torrentSavePathChanged, this, &PropertiesWidget::updateSavePath);
