@@ -304,7 +304,6 @@ BitTorrent::LoadResumeDataResult BitTorrent::BencodeResumeDataStorage::loadTorre
     torrentParams.name = fromLTString(resumeDataRoot.dict_find_string_value("qBt-name"));
     torrentParams.comment = fromLTString(resumeDataRoot.dict_find_string_value("qBt-comment"));
     torrentParams.hasFinishedStatus = resumeDataRoot.dict_find_int_value("qBt-seedStatus");
-    torrentParams.smartSelectionRatio = static_cast<int>(resumeDataRoot.dict_find_int_value("qBt-smartSelectionRatio"));
     torrentParams.firstLastPiecePriority = resumeDataRoot.dict_find_int_value("qBt-firstLastPiecePriority");
 
     const lt::string_view ratioLimitString = resumeDataRoot.dict_find_string_value("qBt-ratioLimit");
@@ -425,8 +424,7 @@ BitTorrent::LoadResumeDataResult BitTorrent::BencodeResumeDataStorage::loadTorre
     if (p.flags & lt::torrent_flags::stop_when_ready)
     {
         p.flags &= ~lt::torrent_flags::stop_when_ready;
-        if (torrentParams.smartSelectionRatio <= 0)
-            torrentParams.stopCondition = Torrent::StopCondition::FilesChecked;
+        torrentParams.stopCondition = Torrent::StopCondition::FilesChecked;
     }
 
     const bool hasMetadata = (p.ti && p.ti->is_valid());
@@ -582,7 +580,6 @@ namespace
         data["qBt-name"] = m_resumeData.name.toStdString();
         data["qBt-comment"] = m_resumeData.comment.toStdString();
         data["qBt-seedStatus"] = m_resumeData.hasFinishedStatus;
-        data["qBt-smartSelectionRatio"] = m_resumeData.smartSelectionRatio;
         data["qBt-contentLayout"] = Utils::String::fromEnum(m_resumeData.contentLayout).toStdString();
         data["qBt-firstLastPiecePriority"] = m_resumeData.firstLastPiecePriority;
         data["qBt-stopCondition"] = Utils::String::fromEnum(m_resumeData.stopCondition).toStdString();

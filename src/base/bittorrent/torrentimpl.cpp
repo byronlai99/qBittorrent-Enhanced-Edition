@@ -1932,7 +1932,6 @@ void TorrentImpl::endReceivedMetadataHandling(const Path &savePath, const PathLi
     {
         SmartFileSelection::apply(m_filePriorities, [this](int i) { return m_torrentInfo.fileSize(i); }
                 , DownloadPriority::Ignored, m_smartSelectionRatio);
-        p.flags &= ~lt::torrent_flags::stop_when_ready;
         m_smartSelectionRatio = 0;
     }
     for (qsizetype i = 0; i < m_filePriorities.size(); ++i)
@@ -2350,7 +2349,6 @@ void TorrentImpl::prepareResumeData(lt::add_torrent_params params)
         .useAutoTMM = m_useAutoTMM,
         .firstLastPiecePriority = m_hasFirstLastPiecePriority,
         .hasFinishedStatus = m_hasFinishedStatus,
-        .smartSelectionRatio = m_smartSelectionRatio,
         .stopped = m_isStopped,
         .stopCondition = m_stopCondition,
         .addToQueueTop = false,
