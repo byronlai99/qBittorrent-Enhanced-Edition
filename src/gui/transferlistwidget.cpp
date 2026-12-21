@@ -298,7 +298,31 @@ void TransferListWidget::torrentDoubleClicked()
             torrent->stop();
         break;
     case PREVIEW_FILE:
-        if (torrentContainsPreviewableFiles(torrent))
+        if (torrent->isFinished() && torrent->hasMetadata())
+        {
+            int largestIndex = -1;
+            const Path storage = torrent->actualStorageLocation();
+            for (int i = 0; i < torrent->filesCount(); ++i)
+            {
+                if (!Utils::Misc::isPreviewable(torrent->filePath(i)))
+                    continue;
+                if (!(storage / torrent->actualFilePath(i)).exists())
+                    continue;
+                if ((largestIndex < 0) || (torrent->fileSize(i) > torrent->fileSize(largestIndex)))
+                    largestIndex = i;
+            }
+
+            if (largestIndex >= 0)
+            {
+                torrent->flushCache();
+                previewFile(storage / torrent->actualFilePath(largestIndex));
+            }
+            else
+            {
+                openDestinationFolder(torrent);
+            }
+        }
+        else if (torrentContainsPreviewableFiles(torrent))
         {
             openPreviewSelectDialog(torrent);
         }
