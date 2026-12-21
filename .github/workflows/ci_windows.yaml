@@ -66,6 +66,12 @@ jobs:
           "libtorrent_path=$([IO.Path]::GetFullPath($env:libtorrent_path))" >> $env:GITHUB_ENV
           "qt_cache_path=$([IO.Path]::GetFullPath("${{ github.workspace }}/../Qt"))" >> $env:GITHUB_ENV
 
+      - name: Cache vcpkg installed packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.vcpkg_path }}/installed
+          key: vcpkg-installed-v1-x64-static-md-release-${{ steps.toolchain.outputs.id }}
+
       - name: Cache vcpkg binary packages
         uses: actions/cache@v4
         with:
@@ -213,6 +219,7 @@ jobs:
           SCCACHE_GHA_ENABLED: "true"
         run: |
           $env:CXXFLAGS+="/DQT_FORCE_ASSERTS /WX"
+          $phase = [Diagnostics.Stopwatch]::StartNew()
           cmake `
             -B build `
             -G "Ninja" `
@@ -225,8 +232,16 @@ jobs:
             -DTESTING=ON `
             -DVCPKG_TARGET_TRIPLET=${{ matrix.config.arch }}-windows-static-md-release `
             -DVERBOSE_CONFIGURE=ON
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+          "Configure: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
+          $phase.Restart()
           cmake --build build
+          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+          "Build: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
+          $phase.Restart()
           cmake --build build --target check
+          if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
+          "Tests: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
           sccache --show-stats
 
       - name: Prepare build artifacts
@@ -272,3 +287,23 @@ jobs:
         with:
           name: qBittorrent-CI_Windows-${{ matrix.config.arch }}_libtorrent-${{ matrix.libtorrent.version }}
           path: upload
+
+      - name: Summarize completed CI stages
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          try {
+            $jobs = gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw "Job timing API unavailable" }
+            $job = $jobs.jobs | Where-Object { $_.name -eq "Build (${{ matrix.libtorrent.version }}, ${{ matrix.config.arch }})" } | Select-Object -First 1
+            "### Completed stage timings" >> $env:GITHUB_STEP_SUMMARY
+            "| Stage | Seconds | Result |" >> $env:GITHUB_STEP_SUMMARY
+            "| --- | ---: | --- |" >> $env:GITHUB_STEP_SUMMARY
+            foreach ($step in $job.steps) {
+              if ($step.started_at -and $step.completed_at) {
+                $seconds = ([DateTimeOffset]$step.completed_at - [DateTimeOffset]$step.started_at).TotalSeconds
+                "| $($step.name) | $seconds | $($step.conclusion) |" >> $env:GITHUB_STEP_SUMMARY
+              }
+            }
+          } catch { Write-Warning $_ }

@@ -66,6 +66,12 @@ jobs:
           "libtorrent_path=$([IO.Path]::GetFullPath($env:libtorrent_path))" >> $env:GITHUB_ENV
           "qt_cache_path=$([IO.Path]::GetFullPath("${{ github.workspace }}/../Qt"))" >> $env:GITHUB_ENV
 
+      - name: Cache vcpkg installed packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.vcpkg_path }}/installed
+          key: vcpkg-installed-v1-x64-static-md-release-${{ steps.toolchain.outputs.id }}
+
       - name: Cache vcpkg binary packages
         uses: actions/cache@v4
         with:
@@ -209,25 +215,27 @@ jobs:
           version: "v0.22.0"
 
       - name: Restore experimental build
+        id: incremental-cache
         uses: actions/cache/restore@v4
         with:
           path: build
-          key: incremental-v1-${{ steps.toolchain.outputs.id }}-${{ github.sha }}
+          key: incremental-v2-${{ steps.toolchain.outputs.id }}-${{ github.sha }}
           restore-keys: |
-            incremental-v1-${{ steps.toolchain.outputs.id }}-
+            incremental-v2-${{ steps.toolchain.outputs.id }}-
 
-      - name: Restore unchanged source timestamps
+      - name: Restore unchanged input timestamps
         run: |
           $manifest = "build/source-timestamps.json"
           if (Test-Path $manifest) {
             $old = Get-Content $manifest -Raw | ConvertFrom-Json -AsHashtable
-            foreach ($p in (git ls-files)) {
-              if ((Test-Path -LiteralPath $p -PathType Leaf) -and $old.ContainsKey($p)) {
-                if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash -eq $old[$p].hash) {
-                  (Get-Item -LiteralPath $p).LastWriteTimeUtc = [DateTime]::Parse($old[$p].time).ToUniversalTime()
-                }
+            $count = 0
+            foreach ($p in $old.Keys) {
+              if ((Test-Path -LiteralPath $p -PathType Leaf) -and ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash -eq $old[$p].hash)) {
+                (Get-Item -LiteralPath $p).LastWriteTimeUtc = [DateTime]::Parse($old[$p].time).ToUniversalTime()
+                $count++
               }
             }
+            "Restored unchanged input timestamps: $count" >> $env:GITHUB_STEP_SUMMARY
           }
 
       - name: Build qBittorrent
@@ -235,6 +243,7 @@ jobs:
           SCCACHE_GHA_ENABLED: "true"
         run: |
           $env:CXXFLAGS+="/DQT_FORCE_ASSERTS /WX"
+          $phase = [Diagnostics.Stopwatch]::StartNew()
           cmake `
             -B build `
             -G "Ninja" `
@@ -247,28 +256,84 @@ jobs:
             -DTESTING=ON `
             -DVCPKG_TARGET_TRIPLET=${{ matrix.config.arch }}-windows-static-md-release `
             -DVERBOSE_CONFIGURE=ON
-          cmake --build build
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+          "Configure: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
+          $phase.Restart()
+          cmake --build build -- -d explain
+          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+          "Build: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
+          $phase.Restart()
           cmake --build build --target check
+          if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
+          "Tests: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
           sccache --show-stats
 
-      - name: Record source timestamps
+      - name: Record input timestamps and trim transient files
         run: |
           $manifest = @{}
+          $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
           foreach ($p in (git ls-files)) {
-            if (Test-Path -LiteralPath $p -PathType Leaf) {
-              $manifest[$p] = @{ hash = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash; time = (Get-Item -LiteralPath $p).LastWriteTimeUtc.ToString("o") }
+            if (Test-Path -LiteralPath $p -PathType Leaf) { [void]$paths.Add((Get-Item -LiteralPath $p).FullName) }
+          }
+          # Ninja records the actual compiler header dependencies, avoiding a full SDK scan.
+          foreach ($line in (ninja -C build -t deps)) {
+            if ($line -match '^    (.+)
+        uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: build/qbittorrent.exe
+) {
+              $p = $Matches[1].Trim()
+              if (![IO.Path]::IsPathRooted($p)) { $p = Join-Path (Join-Path $PWD build) $p }
+              if (Test-Path -LiteralPath $p -PathType Leaf) {
+                $full = (Get-Item -LiteralPath $p).FullName
+                # Do not modify generated build files or system toolchain files.
+                foreach ($root in @($env:boost_path, $env:qt_cache_path, "$env:libtorrent_path/install", "$env:vcpkg_path/installed")) {
+                  $prefix = [IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
+                  if ($full.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { [void]$paths.Add($full); break }
+                }
+              }
             }
           }
+          foreach ($p in $paths) {
+            $manifest[$p] = @{ hash = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash; time = (Get-Item -LiteralPath $p).LastWriteTimeUtc.ToString("o") }
+          }
           $manifest | ConvertTo-Json -Depth 4 -Compress | Set-Content build/source-timestamps.json
+          foreach ($p in @("build/Testing/Temporary", "build/CMakeFiles/CMakeScratch")) {
+            if (Test-Path $p) { Remove-Item -LiteralPath $p -Recurse -Force }
+          }
+          $bytes = (Get-ChildItem build -File -Recurse -Force | Measure-Object Length -Sum).Sum
+          "Build cache uncompressed: $([Math]::Round($bytes / 1MB, 2)) MiB; inputs: $($paths.Count)" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Save experimental build
+        if: steps.incremental-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: build
-          key: incremental-v1-${{ steps.toolchain.outputs.id }}-${{ github.sha }}
+          key: incremental-v2-${{ steps.toolchain.outputs.id }}-${{ github.sha }}
 
       - name: Upload executable
         uses: actions/upload-artifact@v7
         with:
           archive: false
           path: build/qbittorrent.exe
+
+      - name: Summarize completed CI stages
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          try {
+            $jobs = gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw "Job timing API unavailable" }
+            $job = $jobs.jobs | Where-Object { $_.name -eq "Build (${{ matrix.libtorrent.version }}, ${{ matrix.config.arch }})" } | Select-Object -First 1
+            "### Completed stage timings" >> $env:GITHUB_STEP_SUMMARY
+            "| Stage | Seconds | Result |" >> $env:GITHUB_STEP_SUMMARY
+            "| --- | ---: | --- |" >> $env:GITHUB_STEP_SUMMARY
+            foreach ($step in $job.steps) {
+              if ($step.started_at -and $step.completed_at) {
+                $seconds = ([DateTimeOffset]$step.completed_at - [DateTimeOffset]$step.started_at).TotalSeconds
+                "| $($step.name) | $seconds | $($step.conclusion) |" >> $env:GITHUB_STEP_SUMMARY
+              }
+            }
+          } catch { Write-Warning $_ }
