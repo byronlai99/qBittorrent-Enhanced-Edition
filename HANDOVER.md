@@ -40,3 +40,7 @@
 - 默认仅使用云端 CI；不要擅自迁移到本地 Runner。
 - 新版移植：先确定官方及 EE 基线，按模块检查/应用补丁，冲突时按实际源码移植，分别重建补丁，编译及测试。
 - 新会话先读本文件、AGENTS.md、patches/custom/README.md，再核对当前 HEAD 和最新 Actions。遵守上游贡献政策，不代替用户向上游提交 PR/issue。
+
+## Module 10: CI optimization
+
+See [CI workflow templates](patches/custom/10-ci-optimization/README.md). Full workflow snapshots are portable independently of C++ patches; optional verification requires modules 08/09. Fixed malformed incremental YAML caused by regex replacement expansion; runtime validation remains pending. Keep snapshots synchronized when changing workflows.

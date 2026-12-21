@@ -23,3 +23,7 @@ git apply /path/to/09-smart-preview.patch
 Module 09 can also be applied alone. If a check fails on a new upstream version, inspect the affected functions and port the intended behavior rather than forcing the patch. Regenerate each patch separately against the new baseline, and build/test the resulting tree.
 
 The manual `verify-smart-file-selection.yml` workflow verifies module 08's selection algorithm, reconstructs both modules separately and checks their combined application against the current source. It does not run on every push.
+
+## Module 10: CI optimization
+
+See [CI workflow templates](10-ci-optimization/README.md). Full workflow snapshots are portable independently of C++ patches; optional verification requires modules 08/09. Fixed malformed incremental YAML caused by regex replacement expansion; runtime validation remains pending. Keep snapshots synchronized when changing workflows.

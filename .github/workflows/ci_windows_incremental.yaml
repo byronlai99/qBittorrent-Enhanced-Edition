@@ -277,12 +277,7 @@ jobs:
           }
           # Ninja records the actual compiler header dependencies, avoiding a full SDK scan.
           foreach ($line in (ninja -C build -t deps)) {
-            if ($line -match '^    (.+)
-        uses: actions/upload-artifact@v7
-        with:
-          archive: false
-          path: build/qbittorrent.exe
-) {
+            if ($line -match '^    (.+)$') {
               $p = $Matches[1].Trim()
               if (![IO.Path]::IsPathRooted($p)) { $p = Join-Path (Join-Path $PWD build) $p }
               if (Test-Path -LiteralPath $p -PathType Leaf) {
