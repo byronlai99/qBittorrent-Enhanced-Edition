@@ -1,0 +1,25 @@
+# Custom enhancement modules
+
+Baseline: `maintenance/modular-enhancements` at `1288cda919a65bc084381c19cd8943024f7a81b2`.
+
+| Module | Patch | Purpose |
+| --- | --- | --- |
+| 08 | `08-smart-file-selection.patch` | Select large files by configurable size ratio, including background adds and magnets; Content Smart Select. |
+| 09 | `09-smart-preview.patch` | On finished torrent double-click with Preview action, open the largest existing previewable file directly. |
+
+Module 09 is independent of module 08. It changes only `src/gui/transferlistwidget.cpp`. Unfinished torrents and explicit context-menu Preview retain the original selection dialog. If no existing previewable file is found for a finished torrent, open its destination folder. No changes to libtorrent, priorities, or storage.
+
+## Porting to a newer Enhanced Edition
+
+From the target source tree, use the patches from this directory (copy them outside the target tree if necessary):
+
+```sh
+git apply --check /path/to/08-smart-file-selection.patch
+git apply /path/to/08-smart-file-selection.patch
+git apply --check /path/to/09-smart-preview.patch
+git apply /path/to/09-smart-preview.patch
+```
+
+Module 09 can also be applied alone. If a check fails on a new upstream version, inspect the affected functions and port the intended behavior rather than forcing the patch. Regenerate each patch separately against the new baseline, and build/test the resulting tree.
+
+The manual `verify-smart-file-selection.yml` workflow verifies module 08's selection algorithm, reconstructs both modules separately and checks their combined application against the current source. It does not run on every push.
