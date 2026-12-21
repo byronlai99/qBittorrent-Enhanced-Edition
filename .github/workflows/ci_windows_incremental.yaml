@@ -1,6 +1,9 @@
 name: CI - Windows (Incremental Experiment)
 
 on:
+  push:
+    branches:
+      - experiment/ci-incremental
   workflow_dispatch:
 
 permissions: {}
