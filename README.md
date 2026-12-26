@@ -19,10 +19,6 @@ The database is licensed under the [Creative Commons Attribution 4.0 Internation
 [IP to Country Lite database]: https://db-ip.com/db/download/ip-to-country-lite
 [libtorrent]: https://libtorrent.org/
 
-## Fork maintenance
-
-See [project handover](HANDOVER.md) and [custom modules](patches/custom/README.md) for this fork's enhancements and CI maintenance.
-
 ## Installation
 
 Refer to the [INSTALL] file.

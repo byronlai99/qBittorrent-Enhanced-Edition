@@ -1,3 +1,7 @@
+# Current state: 5.3.2 Enhanced X
+
+Default dev now integrates 532 (e7160b5). See PORTING-532.md. Module 11 adds branding and EX user agent. Historical details below refer to 5.3.1 unless otherwise noted. Old patch verification is deferred until regeneration. Windows EXE only automatic on dev/532; existing cache keepalive retained.
+
 # 当前分支政策（2026-12-21）
 
 最新开发统一使用 `dev`，此前 `dev-smart-file-selection` 及其他旧分支仅作为历史归档，不再继续开发。旧分支实际重命名及默认分支切换待仓库管理员完成。历史基线 SHA 保持不变。

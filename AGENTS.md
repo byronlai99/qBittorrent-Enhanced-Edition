@@ -1,9 +1,5 @@
 # Policy and Guidelines for AI Operations
 
-## Fork Handover
-
-For work on this fork, read [HANDOVER.md](HANDOVER.md) and [custom module documentation](patches/custom/README.md) first. Verify the current branch and CI status before changing code.
-
 ## Project Background
 
 Read [README.md] first if you need a project overview. \

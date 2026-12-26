@@ -1,0 +1,82 @@
+name: CI - Windows Cache Keepalive
+on:
+  schedule:
+    - cron: '41 2 1,6,11,16,21,26 * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-cache-keepalive
+  cancel-in-progress: true
+jobs:
+  keepalive:
+    if: github.ref == 'refs/heads/dev'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - libtorrent: "1.2.20"
+            boost: "1.86.0"
+          - libtorrent: "2.1.2"
+            boost: "1.91.0"
+    env:
+      boost_path: "${{ github.workspace }}/../boost"
+      libtorrent_path: "${{ github.workspace }}/../libtorrent"
+      vcpkg_path: "c:/vcpkg"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup devcmd
+        uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          arch: ${{ 'x64' }}
+
+      - name: Identify dependency toolchain
+        id: toolchain
+        run: |
+          $compiler = (Get-Item (Get-Command cl.exe).Source).VersionInfo.FileVersion
+          $vcpkg = git -C "${{ env.vcpkg_path }}" rev-parse HEAD
+          $sdk = $env:WindowsSDKVersion.TrimEnd('\')
+          "id=$compiler-$sdk-$vcpkg" >> $env:GITHUB_OUTPUT
+          "boost_path=$([IO.Path]::GetFullPath($env:boost_path))" >> $env:GITHUB_ENV
+          "libtorrent_path=$([IO.Path]::GetFullPath($env:libtorrent_path))" >> $env:GITHUB_ENV
+          "qt_cache_path=$([IO.Path]::GetFullPath("${{ github.workspace }}/../Qt"))" >> $env:GITHUB_ENV
+
+      - name: Cache vcpkg installed packages
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.vcpkg_path }}/installed
+          key: vcpkg-installed-v1-x64-static-md-release-${{ steps.toolchain.outputs.id }}
+
+      - name: Cache vcpkg binary packages
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-binary-cache
+          key: vcpkg-binaries-v1-x64-static-md-release-${{ steps.toolchain.outputs.id }}
+
+      - name: Cache Boost archive
+        id: boost-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/boost-sdk.tar.gz
+          key: boost-sdk-archive-v2-${{ matrix.boost }}-x64-${{ steps.toolchain.outputs.id }}
+
+      - name: Restore Qt SDK
+        id: qt-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.qt_cache_path }}
+          key: qt-sdk-v1-windows-6.10.3-msvc2022-64-base-svg-tools-imageformats
+
+      - name: Cache libtorrent
+        id: libtorrent-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ env.libtorrent_path }}/install
+          key: libtorrent-v1-${{ matrix.libtorrent }}-boost-${{ matrix.boost }}-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.id }}

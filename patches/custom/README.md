@@ -1,3 +1,7 @@
+# Current 5.3.2 modules
+
+Module 11: 11-enhanced-x-branding.patch. Module 10 snapshots include cache keepalive. Historical 08/09 patches require regeneration for 5.3.2; see PORTING-532.md.
+
 # Custom enhancement modules
 
 Baseline: `maintenance/modular-enhancements` at `1288cda919a65bc084381c19cd8943024f7a81b2`.
