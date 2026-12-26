@@ -1,0 +1,429 @@
+diff --git a/src/base/net/dnsupdater.cpp b/src/base/net/dnsupdater.cpp
+--- a/src/base/net/dnsupdater.cpp
++++ b/src/base/net/dnsupdater.cpp
+@@ -78,7 +78,7 @@ void DNSUpdater::checkPublicIP()
+     Q_ASSERT(m_state == OK);
+ 
+     DownloadManager::instance()->download(
+-            DownloadRequest(u"https://checkip.dyndns.org"_s).userAgent(QStringLiteral("qBittorrent/" QBT_VERSION_2))
++            DownloadRequest(u"https://checkip.dyndns.org"_s).userAgent(QStringLiteral("qBittorrent Enhanced/" QBT_VERSION_2))
+             , Preferences::instance()->useProxyForGeneralPurposes(), this, &DNSUpdater::ipRequestFinished);
+ 
+     m_lastIPCheckTime = QDateTime::currentDateTime();
+@@ -126,7 +126,7 @@ void DNSUpdater::updateDNSService()
+ 
+     m_lastIPCheckTime = QDateTime::currentDateTime();
+     DownloadManager::instance()->download(
+-            DownloadRequest(getUpdateUrl()).userAgent(QStringLiteral("qBittorrent/" QBT_VERSION_2))
++            DownloadRequest(getUpdateUrl()).userAgent(QStringLiteral("qBittorrent Enhanced/" QBT_VERSION_2))
+             , Preferences::instance()->useProxyForGeneralPurposes(), this, &DNSUpdater::ipUpdateFinished);
+ }
+ 
+diff --git a/src/gui/mainwindow.cpp b/src/gui/mainwindow.cpp
+--- a/src/gui/mainwindow.cpp
++++ b/src/gui/mainwindow.cpp
+@@ -593,7 +593,7 @@ void MainWindow::setTitleSuffix(const QString &suffix)
+ {
+     const auto emDash = QChar(0x2014);
+     const QString separator = u' ' + emDash + u' ';
+-    m_windowTitle = QStringLiteral("qBittorrent " QBT_VERSION)
++    m_windowTitle = QStringLiteral("qBittorrent Enhanced Edition " QBT_VERSION)
+         + (!suffix.isEmpty() ? (separator + suffix) : QString());
+ 
+     refreshWindowTitle();
+@@ -1715,11 +1715,12 @@ void MainWindow::handleUpdateCheckFinished(ProgramUpdater *updater, const bool i
+         updater->deleteLater();
+     };
+ 
+-    const ProgramUpdater::Version newVersion = updater->getNewVersion();
+-    if (newVersion.isValid())
++    const QString newVersion = updater->getNewVersion();
++    if (!newVersion.isEmpty())
+     {
++        const QString content = updater->getNewContent();
+         const QString msg {tr("A new version is available.") + u"<br/>"
+-            + tr("Do you want to download %1?").arg(newVersion.toString()) + u"<br/><br/>"
++            + tr("Do you want to download %1?%2").arg(newVersion, content) + u"<br/><br/>"
+             + u"<a href=\"https://www.qbittorrent.org/news\">%1</a>"_s.arg(tr("Open changelog..."))};
+         auto *msgBox = new QMessageBox {QMessageBox::Question, tr("qBittorrent Update Available"), msg
+             , (QMessageBox::Yes | QMessageBox::No), this};
+@@ -1741,8 +1742,9 @@ void MainWindow::handleUpdateCheckFinished(ProgramUpdater *updater, const bool i
+     {
+         if (invokedByUser)
+         {
++            const QString nextUpdate = updater->getNextUpdate();
+             auto *msgBox = new QMessageBox {QMessageBox::Information, u"qBittorrent"_s
+-                , tr("No updates available.\nYou are already using the latest version.")
++                , tr("No updates available.\nYou are already using the latest version.\n\n%1").arg(nextUpdate)
+                 , QMessageBox::Ok, this};
+             msgBox->setAttribute(Qt::WA_DeleteOnClose);
+             msgBox->setWindowModality(Qt::NonModal);
+diff --git a/src/gui/programupdater.cpp b/src/gui/programupdater.cpp
+--- a/src/gui/programupdater.cpp
++++ b/src/gui/programupdater.cpp
+@@ -29,133 +29,155 @@
+ 
+ #include "programupdater.h"
+ 
+-#include <algorithm>
+-
+ #include <libtorrent/version.hpp>
+ 
+ #include <QtCore/qconfig.h>
+ #include <QtSystemDetection>
+ #include <QDebug>
+ #include <QDesktopServices>
+-#include <QJsonDocument>
+-#include <QJsonValue>
+ #include <QRegularExpression>
+ #include <QXmlStreamReader>
+ 
+ #include "base/global.h"
+-#include "base/logger.h"
+ #include "base/net/downloadmanager.h"
+ #include "base/preferences.h"
++#include "base/utils/version.h"
+ #include "base/version.h"
+ 
+ namespace
+ {
+-    bool isVersionMoreRecent(const ProgramUpdater::Version &remoteVersion)
++    bool isVersionMoreRecent(const QString &remoteVersion)
+     {
+-        if (!remoteVersion.isValid())
++        using Version = Utils::Version<4, 3>;
++
++        const auto newVersion = Version::fromString(remoteVersion);
++        if (!newVersion.isValid())
+             return false;
+ 
+-        const ProgramUpdater::Version currentVersion {QBT_VERSION_MAJOR, QBT_VERSION_MINOR, QBT_VERSION_BUGFIX, QBT_VERSION_BUILD};
+-        if (remoteVersion == currentVersion)
++        const Version currentVersion {QBT_VERSION_MAJOR, QBT_VERSION_MINOR, QBT_VERSION_BUGFIX, QBT_VERSION_BUILD};
++        if (newVersion == currentVersion)
+         {
+             const bool isDevVersion = QStringLiteral(QBT_VERSION_STATUS).contains(
+                 QRegularExpression(u"(alpha|beta|rc)"_s));
+             if (isDevVersion)
+                 return true;
+         }
+-        return (remoteVersion > currentVersion);
++        return (newVersion > currentVersion);
+     }
+ }
+ 
+-void ProgramUpdater::checkForUpdates()
++void ProgramUpdater::checkForUpdates() const
+ {
++    const auto RSS_URL = u"https://husky.moe/feedqBittorent.xml"_s;
+     // Don't change this User-Agent. In case our updater goes haywire,
+     // the filehost can identify it and contact us.
+-    const auto USER_AGENT = QStringLiteral("qBittorrent/" QBT_VERSION_2 " ProgramUpdater (www.qbittorrent.org)");
+-    const auto QBT_MAIN_URL = u"https://www.qbittorrent.org/versions.json"_s;
+-    const auto QBT_BACKUP_URL = u"https://qbittorrent.github.io/qBittorrent-website/versions.json"_s;
+-
+-    Net::DownloadManager *netManager = Net::DownloadManager::instance();
+-    const bool useProxy = Preferences::instance()->useProxyForGeneralPurposes();
++    Net::DownloadManager::instance()->download(
++            Net::DownloadRequest(RSS_URL).userAgent(QStringLiteral("qBittorrent Enhanced/" QBT_VERSION_2 " ProgramUpdater (git.io/qbit)"))
++            , Preferences::instance()->useProxyForGeneralPurposes(), this, &ProgramUpdater::rssDownloadFinished);
++}
+ 
+-    m_pendingRequestCount = 2;
+-    // don't use the custom user agent for the following requests, disguise as a normal browser instead
+-    netManager->download(Net::DownloadRequest(QBT_MAIN_URL), useProxy, this, [this](const Net::DownloadResult &result)
+-    {
+-        fallbackDownloadFinished(result, m_qbtMainVersion);
+-    });
+-    netManager->download(Net::DownloadRequest(QBT_BACKUP_URL), useProxy, this, [this](const Net::DownloadResult &result)
+-    {
+-        fallbackDownloadFinished(result, m_qbtBackupVersion);
+-    });
++QString ProgramUpdater::getNewVersion() const
++{
++    return m_newVersion;
+ }
+ 
+-ProgramUpdater::Version ProgramUpdater::getNewVersion() const
++QString ProgramUpdater::getNewContent() const
+ {
+-    switch (getLatestRemoteSource())
+-    {
+-    case RemoteSource::QbtMain:
+-        return m_qbtMainVersion;
+-    case RemoteSource::QbtBackup:
+-        return m_qbtBackupVersion;
+-    }
+-    Q_UNREACHABLE();
++  return m_content;
+ }
+ 
+-void ProgramUpdater::fallbackDownloadFinished(const Net::DownloadResult &result, Version &version)
++QString ProgramUpdater::getNextUpdate() const
+ {
+-    version = {};
++  return m_nextUpdate;
++}
+ 
++void ProgramUpdater::rssDownloadFinished(const Net::DownloadResult &result)
++{
+     if (result.status != Net::DownloadStatus::Success)
+     {
+-        LogMsg(tr("Failed to download the program update info. URL: \"%1\". Error: \"%2\"").arg(result.url, result.errorString) , Log::WARNING);
+-        handleFinishedRequest();
++        qDebug() << "Downloading the new qBittorrent updates RSS failed:" << result.errorString;
++        emit updateCheckFinished();
+         return;
+     }
+ 
+-    const auto json = QJsonDocument::fromJson(result.data);
++    qDebug("Finished downloading the new qBittorrent updates RSS");
+ 
+-#if defined(Q_OS_MACOS)
+-    const QString platformKey = u"macos"_s;
++    const auto getStringValue = [](QXmlStreamReader &xml) -> QString
++    {
++        xml.readNext();
++        return (xml.isCharacters() && !xml.isWhitespace())
++            ? xml.text().toString()
++            : QString {};
++    };
++
++#ifdef Q_OS_MACOS
++    const QString OS_TYPE = u"Mac OS X"_s;
+ #elif defined(Q_OS_WIN)
+-    const QString platformKey = u"win"_s;
++    const QString OS_TYPE = u"Windows x64"_s;
+ #endif
+ 
+-    if (const QJsonValue verJSON = json[platformKey][u"version"_s]; verJSON.isString())
+-    {
+-        const Version tmpVer {verJSON.toString()};
+-        if (isVersionMoreRecent(tmpVer))
+-            version = tmpVer;
+-    }
+-
+-    handleFinishedRequest();
+-}
++    bool inItem = false;
++    QString version;
++    QString content;
++    QString nextUpdate;
++    QString updateLink;
++    QString type;
++    QXmlStreamReader xml(result.data);
+ 
+-bool ProgramUpdater::updateProgram() const
+-{
+-    switch (getLatestRemoteSource())
++    while (!xml.atEnd())
+     {
+-    case RemoteSource::QbtMain:
+-        return QDesktopServices::openUrl(u"https://www.qbittorrent.org/download"_s);
+-    case RemoteSource::QbtBackup:
+-        return QDesktopServices::openUrl(u"https://qbittorrent.github.io/qBittorrent-website/download"_s);
++        xml.readNext();
++
++        if (xml.isStartElement())
++        {
++            if (xml.name() == u"item")
++                inItem = true;
++            else if (inItem && (xml.name() == u"link"))
++                updateLink = getStringValue(xml);
++            else if (inItem && (xml.name() == u"type"))
++                type = getStringValue(xml);
++            else if (inItem && (xml.name() == u"version"))
++                version = getStringValue(xml);
++            else if (inItem && (xml.name() == u"content"))
++                content = getStringValue(xml);
++            else if (inItem && (xml.name() == u"update"))
++                nextUpdate = getStringValue(xml);
++        }
++        else if (xml.isEndElement())
++        {
++            if (inItem && (xml.name() == u"item"))
++            {
++                if (type.compare(OS_TYPE, Qt::CaseInsensitive) == 0)
++                {
++                    qDebug("The last update available is %s", qUtf8Printable(version));
++                    if (!version.isEmpty())
++                    {
++                        qDebug("Detected version is %s", qUtf8Printable(version));
++                        if (isVersionMoreRecent(version))
++                        {
++                            m_newVersion = version;
++                            m_updateURL = updateLink;
++                            m_content = content;
++                        }
++                        m_nextUpdate = nextUpdate;
++                    }
++                    break;
++                }
++
++                inItem = false;
++                updateLink.clear();
++                type.clear();
++                version.clear();
++                content.clear();
++                nextUpdate.clear();
++            }
++        }
+     }
+-    Q_UNREACHABLE();
+-}
+ 
+-void ProgramUpdater::handleFinishedRequest()
+-{
+-    --m_pendingRequestCount;
+-    if (m_pendingRequestCount == 0)
+-        emit updateCheckFinished();
++    emit updateCheckFinished();
+ }
+ 
+-ProgramUpdater::RemoteSource ProgramUpdater::getLatestRemoteSource() const
++bool ProgramUpdater::updateProgram() const
+ {
+-    const Version max = std::max({m_qbtMainVersion, m_qbtBackupVersion});
+-    if (max == m_qbtMainVersion)
+-        return RemoteSource::QbtMain;
+-    if (max == m_qbtBackupVersion)
+-        return RemoteSource::QbtBackup;
+-    Q_UNREACHABLE();
++    return QDesktopServices::openUrl(m_updateURL);
+ }
+diff --git a/src/gui/programupdater.h b/src/gui/programupdater.h
+--- a/src/gui/programupdater.h
++++ b/src/gui/programupdater.h
+@@ -30,10 +30,9 @@
+ #pragma once
+ 
+ #include <QObject>
++#include <QString>
+ #include <QUrl>
+ 
+-#include "base/utils/version.h"
+-
+ namespace Net
+ {
+     struct DownloadResult;
+@@ -45,31 +44,23 @@ class ProgramUpdater final : public QObject
+     Q_DISABLE_COPY_MOVE(ProgramUpdater)
+ 
+ public:
+-    using Version = Utils::Version<4, 3>;
+-
+     using QObject::QObject;
+ 
+-    void checkForUpdates();
+-    Version getNewVersion() const;
++    void checkForUpdates() const;
++    QString getNewVersion() const;
++    QString getNewContent() const;
++    QString getNextUpdate() const;
+     bool updateProgram() const;
+ 
+ signals:
+     void updateCheckFinished();
+ 
+ private slots:
+-    void fallbackDownloadFinished(const Net::DownloadResult &result, Version &version);
++    void rssDownloadFinished(const Net::DownloadResult &result);
+ 
+ private:
+-    enum class RemoteSource
+-    {
+-        QbtMain,
+-        QbtBackup
+-    };
+-
+-    void handleFinishedRequest();
+-    RemoteSource getLatestRemoteSource() const;
+-
+-    int m_pendingRequestCount = 0;
+-    Version m_qbtMainVersion;
+-    Version m_qbtBackupVersion;
++    QString m_newVersion;
++    QString m_nextUpdate;
++    QString m_content;
++    QUrl m_updateURL;
+ };
+diff --git a/src/webui/www/private/index.html b/src/webui/www/private/index.html
+--- a/src/webui/www/private/index.html
++++ b/src/webui/www/private/index.html
+@@ -9,7 +9,7 @@
+     <meta name="description" content="qBittorrent WebUI">
+     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+ 
+-    <title>qBittorrent WebUI</title>
++    <title>qBittorrent Enhanced Edition WebUI</title>
+ 
+     <link rel="icon" type="image/png" href="images/qbittorrent32.png" sizes="32x32">
+     <link rel="icon" type="image/svg+xml" href="images/qbittorrent-tray.svg" sizes="any">
+@@ -279,6 +279,7 @@ <h1>QBT_TR(JavaScript Required! You must enable JavaScript for the WebUI to work
+         <li><a href="#addPeer"><img src="images/peers-add.svg" alt="QBT_TR(Add peers...)QBT_TR[CONTEXT=PeerListWidget]"> QBT_TR(Add peers...)QBT_TR[CONTEXT=PeerListWidget]</a></li>
+         <li><a href="#copyPeer" id="CopyPeerInfo"><img src="images/edit-copy.svg" alt="QBT_TR(Copy IP:port)QBT_TR[CONTEXT=PeerListWidget]"> QBT_TR(Copy IP:port)QBT_TR[CONTEXT=PeerListWidget]</a></li>
+         <li class="separator"><a href="#banPeer"><img src="images/peers-remove.svg" alt="QBT_TR(Ban peer permanently)QBT_TR[CONTEXT=PeerListWidget]"> QBT_TR(Ban peer permanently)QBT_TR[CONTEXT=PeerListWidget]</a></li>
++        <li><a href="#shadowbanPeer"><img src="images/peers-remove.svg" alt="QBT_TR(Shadowban peer)QBT_TR[CONTEXT=PeerListWidget]"> QBT_TR(Shadowban peer)QBT_TR[CONTEXT=PeerListWidget]</a></li>
+     </ul>
+     <ul id="torrentWebseedsMenu" class="contextMenu">
+         <li><a href="#AddWebSeeds"><img src="images/list-add.svg" alt="QBT_TR(Add web seeds...)QBT_TR[CONTEXT=PropertiesWidget]"> QBT_TR(Add web seeds...)QBT_TR[CONTEXT=PropertiesWidget]</a></li>
+diff --git a/src/webui/www/private/scripts/client.js b/src/webui/www/private/scripts/client.js
+--- a/src/webui/www/private/scripts/client.js
++++ b/src/webui/www/private/scripts/client.js
+@@ -142,7 +142,7 @@ window.qBittorrent.Client ??= (() => {
+         let suffix = window.qBittorrent.Cache.preferences.get()["app_instance_name"] || "";
+         if (suffix.length > 0)
+             suffix = ` ${emDash} ${suffix}`;
+-        const title = `qBittorrent ${qbtVersion} QBT_TR(WebUI)QBT_TR[CONTEXT=OptionsDialog]${suffix}`;
++        const title = `qBittorrent Enhanced Edition ${qbtVersion} QBT_TR(WebUI)QBT_TR[CONTEXT=OptionsDialog]${suffix}`;
+         return title;
+     };
+ 
+diff --git a/src/webui/www/private/views/about.html b/src/webui/www/private/views/about.html
+--- a/src/webui/www/private/views/about.html
++++ b/src/webui/www/private/views/about.html
+@@ -20,6 +20,14 @@ <h3 id="qbittorrentVersion">qBittorrent</h3>
+                 <td>QBT_TR(Forum:)QBT_TR[CONTEXT=AboutDialog]</td>
+                 <td><a href="https://forum.qbittorrent.org" target="_blank">https://forum.qbittorrent.org</a></td>
+             </tr>
++            <tr>
++                <td>QBT_TR(Enhanced Edition:)QBT_TR[CONTEXT=AboutDialog]</td>
++                <td><a href="https://github.com/c0re100/qBittorrent-Enhanced-Edition" target="_blank">GitHub Repo</a></td>
++            </tr>
++            <tr>
++                <td>QBT_TR(Maintainer:)QBT_TR[CONTEXT=AboutDialog]</td>
++                <td><a href="https://t.me/loli_make_the_world_great_again" target="_blank">Husky</a></td>
++            </tr>
+         </tbody>
+     </table>
+ </div>
+@@ -855,7 +863,7 @@ <h4 id="howto">How to Apply These Terms to Your New Programs</h4>
+         const qbtVersion = window.parent.qBittorrent.Cache.qbtVersion.get();
+         const buildInfo = window.parent.qBittorrent.Cache.buildInfo.get();
+ 
+-        document.getElementById("qbittorrentVersion").textContent = `qBittorrent ${qbtVersion} QBT_TR(WebUI)QBT_TR[CONTEXT=OptionsDialog]`;
++        document.getElementById("qbittorrentVersion").textContent = `qBittorrent Enhanced Edition ${qbtVersion} QBT_TR(WebUI)QBT_TR[CONTEXT=OptionsDialog]`;
+         document.getElementById("qtVersion").textContent = buildInfo.qt;
+         document.getElementById("libtorrentVersion").textContent = buildInfo.libtorrent;
+         document.getElementById("boostVersion").textContent = buildInfo.boost;
+diff --git a/src/webui/www/public/index.html b/src/webui/www/public/index.html
+--- a/src/webui/www/public/index.html
++++ b/src/webui/www/public/index.html
+@@ -7,7 +7,7 @@
+     <meta name="description" content="qBittorrent WebUI">
+     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+ 
+-    <title>QBT_TR(qBittorrent WebUI)QBT_TR[CONTEXT=Login]</title>
++    <title>QBT_TR(qBittorrent Enhanced Edition WebUI)QBT_TR[CONTEXT=Login]</title>
+ 
+     <link rel="icon" type="image/png" href="images/qbittorrent32.png">
+     <link rel="icon" type="image/svg+xml" href="images/qbittorrent-tray.svg">
+@@ -24,7 +24,7 @@
+         <h1>QBT_TR(JavaScript Required! You must enable JavaScript for the WebUI to work properly)QBT_TR[CONTEXT=Login]</h1>
+     </noscript>
+     <div id="main">
+-        <h1>QBT_TR(qBittorrent WebUI)QBT_TR[CONTEXT=Login]</h1>
++        <h1>QBT_TR(qBittorrent Enhanced Edition WebUI)QBT_TR[CONTEXT=Login]</h1>
+         <div id="logo" class="col">
+             <img src="images/qbittorrent-tray.svg" alt="qBittorrent logo">
+         </div>

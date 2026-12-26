@@ -1,0 +1,675 @@
+diff --git a/src/base/bittorrent/peer_blacklist.hpp b/src/base/bittorrent/peer_blacklist.hpp
+new file mode 100644
+--- /dev/null
++++ b/src/base/bittorrent/peer_blacklist.hpp
+@@ -0,0 +1,191 @@
++#pragma once
++
++#include <regex>
++
++#include <libtorrent/torrent_info.hpp>
++#include <libtorrent/version.hpp>
++
++#include <QCoreApplication>
++#include <QHostAddress>
++#include <QStringList>
++
++#include "base/logger.h"
++#include "base/net/geoipmanager.h"
++
++#include "peer_filter_plugin.hpp"
++
++#if !defined(NDEBUG)
++// Ascertaining a call stack is only useful (and cheap enough to be free) in
++// debug builds, where it is written to the log as raw return addresses. Resolve
++// them against the matching PDB with a symbolizer (cdb, or a DIA-based tool)
++// when reproducing a problem. Release builds compile this out entirely.
++#  if defined(Q_OS_WIN)
++#    include <windows.h> // ::CaptureStackBackTrace
++#  elif defined(Q_OS_UNIX)
++#    include <execinfo.h> // ::backtrace
++#  endif
++
++inline QString callStackToString()
++{
++    constexpr int maxFrames = 32;
++    void *frames[maxFrames] = {};
++    int firstFrame = 0;
++    int count = 0;
++#  if defined(Q_OS_WIN)
++    count = ::CaptureStackBackTrace(1, maxFrames, frames, nullptr);
++#  elif defined(Q_OS_UNIX)
++    count = ::backtrace(frames, maxFrames);
++    firstFrame = 1; // drop backtrace()'s own frame
++#  endif
++
++    QStringList addresses;
++    addresses.reserve(count - firstFrame);
++    for (int i = firstFrame; i < count; ++i)
++        addresses.append(QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(frames[i]), 16, 16, QLatin1Char('0')));
++    return addresses.join(QStringLiteral(", "));
++}
++#endif
++
++inline lt::tcp::endpoint peer_remote_endpoint(const lt::peer_info &info)
++{
++#if LIBTORRENT_VERSION_NUM >= 20100
++    return info.remote_endpoint();
++#else
++    return info.ip;
++#endif
++}
++
++// Resolve a peer's country code via GeoIP.
++//
++// The GeoIPManager singleton is created by the application on the main thread
++// only *after* the torrent session has finished restoring (see the
++// Session::restored handler in Application), while these filters run on
++// libtorrent's thread and can be invoked during that restore. instance() may
++// therefore return nullptr here; dereferencing it used to crash
++// (GeoIPManager::lookup with a null `this`). Report the condition once and
++// treat the peer as having no country, exactly as when geolocation lookups are
++// disabled.
++inline QString lookup_peer_country(const lt::peer_info &info)
++{
++    if (const Net::GeoIPManager *const geoIPManager = Net::GeoIPManager::instance())
++        return geoIPManager->lookup(QHostAddress(peer_remote_endpoint(info).data()));
++
++    static bool reported = false;
++    if (!reported)
++    {
++        reported = true;
++        LogMsg(QCoreApplication::translate("peer_blacklist",
++                   "Peer filter ran before the IP geolocation database was "
++                   "initialized; skipping the country check for this peer."),
++               Log::WARNING);
++#if !defined(NDEBUG)
++        LogMsg(QCoreApplication::translate("peer_blacklist", "GeoIP guard call stack: %1")
++                   .arg(callStackToString()),
++               Log::WARNING);
++#endif
++    }
++    return {};
++}
++
++
++// bad peer filter
++inline bool is_bad_peer(const lt::peer_info& info)
++{
++  static const std::regex id_filter("-(XL|SD|XF|QD|BN|DL|TS|DT|HP)(\\d+)-");
++  static const std::regex ua_filter(R"((\d+.\d+.\d+.\d+|cacao_torrent))");
++  static const std::regex consume_filter(R"(((dt|hp|xm)/torrent|Gopeed dev|Rain 0.0.0|(Taipei-torrent( dev)?)))", std::regex_constants::icase);
++
++  // TODO: trafficConsume by thank243(senis) but it's hard to determine GT0003 is legitimate client or not...
++  // Anyway, block dt/torrent and Taipei-torrent with specific case first.
++  QString country = lookup_peer_country(info);
++  if (country == QLatin1String("CN") && std::regex_match(info.client, consume_filter)) {
++      return true;
++  }
++
++  return std::regex_match(info.pid.data(), info.pid.data() + 8, id_filter) || std::regex_match(info.client, ua_filter);
++}
++
++// Unknown Peer filter
++inline bool is_unknown_peer(const lt::peer_info& info)
++{
++  QString country = lookup_peer_country(info);
++  return info.client.find("Unknown") != std::string::npos && country == QLatin1String("CN");
++}
++
++// Offline Downloader filter
++inline bool is_offline_downloader(const lt::peer_info& info)
++{
++  static const std::regex id_filter("-LT(1220|2070)-");
++  unsigned short port = peer_remote_endpoint(info).port();
++  QString country = lookup_peer_country(info);
++  // 115: Old data, may out of date.
++  bool fake_transmission = port >= 65000 && country == QLatin1String("CN") && info.client.find("Transmission") != std::string::npos;
++  // PikPak: PikPak is renting Worldstream server and announce as LT1220/LT2070, the best way is block the ip range via ip filter(?)
++  // Xunlei: it seems Xunlei is using LT2070 too
++  bool fake_libtorrent = (country == QLatin1String("NL") || country == QLatin1String("CN")) && std::regex_match(info.pid.data(), info.pid.data() + 8, id_filter);
++  return fake_transmission || fake_libtorrent;
++}
++
++// BitTorrent Media Player Peer filter
++inline bool is_bittorrent_media_player(const lt::peer_info& info)
++{
++  if (info.client.find("StellarPlayer") != std::string::npos || info.client.find("Elementum") != std::string::npos) {
++    return true;
++  }
++  static const std::regex player_filter("-(UW\\w{4}|SP(([0-2]\\d{3})|(3[0-5]\\d{2})))-");
++  return !!std::regex_match(info.pid.data(), info.pid.data() + 8, player_filter);
++}
++
++
++// drop connection action
++inline void drop_connection(lt::peer_connection_handle ph)
++{
++  ph.disconnect(boost::asio::error::connection_refused, lt::operation_t::bittorrent, lt::disconnect_severity_t{0});
++}
++
++
++template<typename F>
++auto wrap_filter(F filter)
++{
++  return [=](const lt::peer_info& info, bool handshake, bool* stop_filtering) {
++    bool matched = filter(info);
++    *stop_filtering = !handshake && !matched;
++    return matched;
++  };
++}
++
++
++inline std::shared_ptr<lt::torrent_plugin> create_peer_action_plugin(
++    const lt::torrent_handle& th,
++    filter_function filter,
++    action_function action)
++{
++  // ignore private torrents
++  if (th.torrent_file() && th.torrent_file()->priv())
++    return nullptr;
++
++  return std::make_shared<peer_action_plugin>(std::move(filter), std::move(action));
++}
++
++
++// plugins factory functions
++
++inline std::shared_ptr<lt::torrent_plugin> create_drop_bad_peers_plugin(lt::torrent_handle const& th, client_data)
++{
++  return create_peer_action_plugin(th, wrap_filter(is_bad_peer), drop_connection);
++}
++
++inline std::shared_ptr<lt::torrent_plugin> create_drop_unknown_peers_plugin(lt::torrent_handle const& th, client_data)
++{
++  return create_peer_action_plugin(th, wrap_filter(is_unknown_peer), drop_connection);
++}
++
++inline std::shared_ptr<lt::torrent_plugin> create_drop_offline_downloader_plugin(lt::torrent_handle const& th, client_data)
++{
++  return create_peer_action_plugin(th, wrap_filter(is_offline_downloader), drop_connection);
++}
++
++inline std::shared_ptr<lt::torrent_plugin> create_drop_bittorrent_media_player_plugin(lt::torrent_handle const& th, client_data)
++{
++  return create_peer_action_plugin(th, wrap_filter(is_bittorrent_media_player), drop_connection);
++}
+diff --git a/src/base/bittorrent/peer_filter.hpp b/src/base/bittorrent/peer_filter.hpp
+new file mode 100644
+--- /dev/null
++++ b/src/base/bittorrent/peer_filter.hpp
+@@ -0,0 +1,69 @@
++#pragma once
++
++#include <algorithm>
++#include <fstream>
++#include <string>
++
++#include <QFileInfo>
++#include <QRegularExpression>
++#include <QString>
++#include <QVector>
++
++#include <libtorrent/peer_info.hpp>
++
++#include "base/logger.h"
++
++namespace {
++
++bool qregex_has_match(const QRegularExpression& re, const QString& str)
++{
++  auto m = re.match(str);
++  return m.hasMatch();
++}
++
++}
++
++class peer_filter
++{
++public:
++  explicit peer_filter(const QString& filter_file)
++  {
++    QString log_tag = QFileInfo(filter_file).fileName();
++
++    std::ifstream ifs(filter_file.toStdString());
++    std::string peer_id, client;
++    while (ifs >> peer_id >> client) {
++      QRegularExpression peer_id_re(QString::fromStdString(peer_id));
++      QRegularExpression client_re(QString::fromStdString(client));
++
++      auto msg_tmpl = u"'%1': invalid %2 matching expression '%3' detected at line %4, ignoring rule"_s;
++      int line = m_filters.size() + 1;
++
++      if (!peer_id_re.isValid())
++        LogMsg(msg_tmpl.arg(log_tag).arg(u"peer id"_s).arg(peer_id_re.pattern()).arg(line), Log::WARNING);
++
++      if (!client_re.isValid())
++        LogMsg(msg_tmpl.arg(log_tag).arg(u"client name"_s).arg(client_re.pattern()).arg(line), Log::WARNING);
++
++      if (peer_id_re.isValid() && client_re.isValid())
++        m_filters.append({peer_id_re, client_re});
++    }
++  }
++
++  bool match_peer(const lt::peer_info& info, bool skip_name) const
++  {
++    QString peer_id = QString::fromLatin1(info.pid.data(), 8);
++    QString client = QString::fromStdString(info.client);
++    return std::any_of(m_filters.begin(), m_filters.end(),
++                       [&](const auto& filter) {
++                           return qregex_has_match(filter[0], peer_id) &&
++                               (skip_name || qregex_has_match(filter[1], client));
++                       });
++  }
++
++  bool is_empty() const { return m_filters.isEmpty(); }
++  int rules_count() const { return m_filters.size(); }
++
++private:
++  QVector<QVector<QRegularExpression>> m_filters;
++};
+diff --git a/src/base/bittorrent/peer_filter_plugin.hpp b/src/base/bittorrent/peer_filter_plugin.hpp
+new file mode 100644
+--- /dev/null
++++ b/src/base/bittorrent/peer_filter_plugin.hpp
+@@ -0,0 +1,123 @@
++#pragma once
++
++#include <libtorrent/extensions.hpp>
++#include <libtorrent/peer_connection_handle.hpp>
++
++#if (LIBTORRENT_VERSION_NUM >= 20000)
++using client_data = lt::client_data_t;
++#else
++using client_data = void*;
++#endif
++
++using filter_function = std::function<bool(const lt::peer_info&, bool, bool*)>;
++using action_function = std::function<void(lt::peer_connection_handle)>;
++
++class peer_filter_plugin final : public lt::peer_plugin
++{
++public:
++  peer_filter_plugin(lt::peer_connection_handle p, filter_function filter, action_function action)
++    : m_peer_connection(p)
++    , m_filter(std::move(filter))
++    , m_action(std::move(action))
++  {}
++
++  bool on_handshake(lt::span<char const> d) override
++  {
++    handle_peer(true);
++    return peer_plugin::on_handshake(d);
++  }
++
++  bool on_extension_handshake(lt::bdecode_node const& d) override
++  {
++    handle_peer(true);
++    return peer_plugin::on_extension_handshake(d);
++  }
++
++  bool on_interested() override
++  {
++    handle_peer();
++    return peer_plugin::on_interested();
++  }
++
++  bool on_not_interested() override
++  {
++    handle_peer();
++    return peer_plugin::on_not_interested();
++  }
++
++  bool on_have(lt::piece_index_t p) override
++  {
++    handle_peer();
++    return peer_plugin::on_have(p);
++  }
++
++  bool on_dont_have(lt::piece_index_t p) override
++  {
++    handle_peer();
++    return peer_plugin::on_dont_have(p);
++  }
++
++  bool on_bitfield(lt::bitfield const& bitfield) override
++  {
++    handle_peer();
++    return peer_plugin::on_bitfield(bitfield);
++  }
++
++  bool on_have_all() override
++  {
++    handle_peer();
++    return peer_plugin::on_have_all();
++  }
++
++  bool on_have_none() override
++  {
++    handle_peer();
++    return peer_plugin::on_have_none();
++  }
++
++  bool on_request(lt::peer_request const& r) override
++  {
++    handle_peer();
++    return peer_plugin::on_request(r);
++  }
++
++protected:
++  void handle_peer(bool handshake = false)
++  {
++    if (m_stop_filtering)
++      return;
++
++    lt::peer_info info;
++    m_peer_connection.get_peer_info(info);
++
++    if (m_filter(info, handshake, &m_stop_filtering))
++      m_action(m_peer_connection);
++  }
++
++private:
++  lt::peer_connection_handle m_peer_connection;
++
++  filter_function m_filter;
++  action_function m_action;
++
++  bool m_stop_filtering = false;
++};
++
++
++class peer_action_plugin : public lt::torrent_plugin
++{
++public:
++  peer_action_plugin(filter_function filter, action_function action)
++    : m_filter(std::move(filter))
++    , m_action(std::move(action))
++  {}
++
++  std::shared_ptr<lt::peer_plugin> new_connection(lt::peer_connection_handle const& p) override
++  {
++    return std::make_shared<peer_filter_plugin>(p, m_filter, m_action);
++  }
++
++private:
++  filter_function m_filter;
++  action_function m_action;
++};
+diff --git a/src/base/bittorrent/peer_filter_session_plugin.hpp b/src/base/bittorrent/peer_filter_session_plugin.hpp
+new file mode 100644
+--- /dev/null
++++ b/src/base/bittorrent/peer_filter_session_plugin.hpp
+@@ -0,0 +1,96 @@
++#pragma once
++
++#include <QDir>
++
++#include "base/logger.h"
++#include "base/profile.h"
++#include "base/path.h"
++
++#include "peer_filter_plugin.hpp"
++#include "peer_filter.hpp"
++
++// filter factory function
++std::unique_ptr<peer_filter> create_peer_filter(const QString& filename)
++{
++  Path qbt_data_dir = specialFolderLocation(SpecialFolder::Data) / Path(filename);
++
++  QString filter_file = qbt_data_dir.toString();
++  // do not create plugin if filter file doesn't exists
++  if (!QFile::exists(filter_file)) {
++    LogMsg(u"'%1' doesn't exist. The corresponding filter is disabled."_s.arg(filename), Log::NORMAL);
++
++    return nullptr;
++  }
++
++  auto filter = std::make_unique<peer_filter>(filter_file);
++  if (filter->is_empty()) {
++    LogMsg(u"'%1' has no valid rules. The corresponding filter is disabled."_s.arg(filename), Log::WARNING);
++    filter.reset();
++  } else {
++    LogMsg(u"'%1' contains %2 valid rules."_s.arg(filename).arg(filter->rules_count()), Log::INFO);
++  }
++
++  return filter;
++}
++
++
++// drop connection action
++void drop_peer_connection(lt::peer_connection_handle ph)
++{
++  ph.disconnect(boost::asio::error::connection_refused, lt::operation_t::bittorrent, lt::disconnect_severity_t{0});
++}
++
++
++class peer_filter_session_plugin final : public lt::plugin
++{
++public:
++  peer_filter_session_plugin()
++    : m_blacklist(create_peer_filter(QStringLiteral("peer_blacklist.txt")))
++    , m_whitelist(create_peer_filter(QStringLiteral("peer_whitelist.txt")))
++  {
++  }
++
++  std::shared_ptr<lt::torrent_plugin> new_torrent(const lt::torrent_handle& th, client_data) override
++  {
++    // do not waste CPU and memory for useless objects when no filters are enabled
++    if (!m_blacklist && !m_whitelist)
++      return nullptr;
++
++    // ignore private torrents
++    if (th.torrent_file() && th.torrent_file()->priv())
++      return nullptr;
++
++    return std::make_shared<peer_action_plugin>([this](auto&&... args) { return filter(args...); }, drop_peer_connection);
++  }
++
++protected:
++  bool filter(const lt::peer_info& info, bool handshake, bool* stop_filtering) const
++  {
++    if (m_blacklist) {
++      // always match with both pid & client name when applying blacklist
++      bool matched_blacklist = m_blacklist->match_peer(info, false);
++      if (matched_blacklist) {
++        *stop_filtering = true;
++        return true;
++      }
++    }
++
++    if (m_whitelist) {
++      bool matched_whitelist = m_whitelist->match_peer(info, handshake);
++      if (!matched_whitelist) {
++        *stop_filtering = true;
++        return true;
++      }
++    }
++
++    // if the peer got passed the handshake phase and get here, don't filter it anymore
++    if (!handshake) {
++      *stop_filtering = true;
++    }
++    return false;
++  }
++
++private:
++  std::unique_ptr<peer_filter> m_blacklist;
++  std::unique_ptr<peer_filter> m_whitelist;
++};
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -16,6 +16,7 @@ set(testFiles
+     testhttprequestparser.cpp
+     testorderedset.cpp
+     testpath.cpp
++    testpeerfilter.cpp
+     testutilsbytearray.cpp
+     testutilscompare.cpp
+     testutilsdatetime.cpp
+diff --git a/test/testpeerfilter.cpp b/test/testpeerfilter.cpp
+new file mode 100644
+--- /dev/null
++++ b/test/testpeerfilter.cpp
+@@ -0,0 +1,160 @@
++/*
++ * Bittorrent Client using Qt and libtorrent.
++ * Copyright (C) 2026  ArtClark
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License
++ * as published by the Free Software Foundation; either version 2
++ * of the License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++ *
++ * In addition, as a special exception, the copyright holders give permission to
++ * link this program with the OpenSSL project's "OpenSSL" library (or with
++ * modified versions of it that use the same license as the "OpenSSL" library),
++ * and distribute the linked executables. You must obey the GNU General Public
++ * License in all respects for all of the code used other than "OpenSSL".  If you
++ * modify file(s), you may extend this exception to your version of the file(s),
++ * but you are not obligated to do so. If you do not wish to do so, delete this
++ * exception statement from your version.
++ */
++
++#include <algorithm>
++#include <cstring>
++#include <string>
++
++#include <QBitArray>
++#include <QHostAddress>
++#include <QTest>
++
++#include "base/bittorrent/peer_blacklist.hpp"
++#include "base/bittorrent/peerinfo.h"
++#include "base/logger.h"
++#include "base/net/geoipmanager.h"
++
++using namespace Qt::Literals::StringLiterals;
++
++namespace
++{
++    lt::peer_info makePeer(const QString &ip = u"1.2.3.4"_s, const int port = 6881
++            , const std::string &client = {}, const std::string &peerId = {})
++    {
++        lt::peer_info info;
++        const lt::tcp::endpoint endpoint {lt::make_address(ip.toStdString()), static_cast<unsigned short>(port)};
++#if LIBTORRENT_VERSION_NUM >= 20100
++        info.set_endpoints({}, endpoint);
++#else
++        info.ip = endpoint;
++#endif
++        info.client = client;
++        // peer_info::pid is a fixed-size (160 bit) peer_id and the filters only
++        // look at its first 8 bytes.
++        std::memcpy(info.pid.data(), peerId.data(), std::min<std::size_t>(8, peerId.size()));
++        return info;
++    }
++}
++
++// Regression test for the startup crash (0xc0000005) reported in
++// qBittorrent-Enhanced-Edition 5.2.3.10 / 5.2.4.10.
++//
++// The geo-IP filters are invoked from libtorrent's thread while the session is
++// still restoring, i.e. before Application has had a chance to construct the
++// GeoIPManager singleton on the main thread. The filters used to dereference
++// `Net::GeoIPManager::instance()` (null at that point) unconditionally, which
++// crashed inside GeoIPManager::lookup().
++//
++// The test reproduces that ordering: it calls the filters while no
++// GeoIPManager exists (nothing ever calls GeoIPManager::initInstance()), and
++// asserts that the filters neither crash nor apply the country-based rules,
++// while the country-independent rules keep working.
++class TestPeerFilter final : public QObject
++{
++    Q_OBJECT
++    Q_DISABLE_COPY_MOVE(TestPeerFilter)
++
++public:
++    TestPeerFilter() = default;
++
++private slots:
++    void initTestCase()
++    {
++        // LogMsg() needs the Logger singleton that the application would
++        // otherwise set up. It does not need a QCoreApplication.
++        Logger::initInstance();
++    }
++
++    void cleanupTestCase()
++    {
++        Logger::freeInstance();
++    }
++
++    void testGeoIPManagerIsMissing() const
++    {
++        // Precondition of this test: the singleton is only created by
++        // GeoIPManager::initInstance(), which a unit test never calls.
++        QVERIFY(Net::GeoIPManager::instance() == nullptr);
++    }
++
++    void testLookupWithoutManagerReturnsEmpty() const
++    {
++        QVERIFY(Net::GeoIPManager::instance() == nullptr);
++        QVERIFY(lookup_peer_country(makePeer()).isEmpty());
++    }
++
++    void testBadPeerPeerIdRuleStillApplies() const
++    {
++        QVERIFY(Net::GeoIPManager::instance() == nullptr);
++
++        // The PeerID based detection does not depend on GeoIP ...
++        QVERIFY(is_bad_peer(makePeer(u"1.2.3.4"_s, 6881, "client", "-XL0012-")));
++    }
++
++    void testBadPeerCountryRuleIsSkipped() const
++    {
++        QVERIFY(Net::GeoIPManager::instance() == nullptr);
++
++        // ... but the rule that requires the peer to be located in CN cannot
++        // fire without the database. This used to crash.
++        QVERIFY(!is_bad_peer(makePeer(u"1.2.3.4"_s, 6881, "dt/torrent 1.0", "-AA0000-")));
++    }
++
++    void testUnknownPeerIsSkipped() const
++    {
++        QVERIFY(Net::GeoIPManager::instance() == nullptr);
++        QVERIFY(!is_unknown_peer(makePeer(u"1.2.3.4"_s, 6881, "Unknown 1.0", "-AA0000-")));
++    }
++
++    void testOfflineDownloaderIsSkipped() const
++    {
++        QVERIFY(Net::GeoIPManager::instance() == nullptr);
++
++        // Both rules require a country code, so neither can match here.
++        QVERIFY(!is_offline_downloader(makePeer(u"1.2.3.4"_s, 65000, "Transmission 4.0.0", "-AA0000-")));
++        QVERIFY(!is_offline_downloader(makePeer(u"1.2.3.4"_s, 6881, "libtorrent", "-LT1220-")));
++    }
++
++    void testMediaPlayerFilterIsUnaffected() const
++    {
++        QVERIFY(Net::GeoIPManager::instance() == nullptr);
++        QVERIFY(is_bittorrent_media_player(makePeer(u"1.2.3.4"_s, 6881, "StellarPlayer", "-AA0000-")));
++    }
++
++    void testPeerInfoCountryWithoutManager() const
++    {
++        QVERIFY(Net::GeoIPManager::instance() == nullptr);
++
++        const BitTorrent::PeerInfo peerInfo(makePeer(u"1.2.3.4"_s, 6881, "client", "-AA0000-"), QBitArray());
++        QVERIFY(peerInfo.country().isEmpty());
++        QVERIFY(peerInfo.country().isEmpty()); // a second (cached) query must not crash either
++    }
++};
++
++QTEST_APPLESS_MAIN(TestPeerFilter)
++#include "testpeerfilter.moc"

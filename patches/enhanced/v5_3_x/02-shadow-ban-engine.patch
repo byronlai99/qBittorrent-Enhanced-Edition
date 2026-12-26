@@ -1,0 +1,470 @@
+diff --git a/src/base/bittorrent/peer_shadowban_plugin.hpp b/src/base/bittorrent/peer_shadowban_plugin.hpp
+new file mode 100644
+--- /dev/null
++++ b/src/base/bittorrent/peer_shadowban_plugin.hpp
+@@ -0,0 +1,76 @@
++#pragma once
++
++#include <QString>
++#include <libtorrent/extensions.hpp>
++#include <libtorrent/peer_connection_handle.hpp>
++
++#if (LIBTORRENT_VERSION_NUM >= 20000)
++using client_data = lt::client_data_t;
++#else
++using client_data = void *;
++#endif
++
++using filter_function = std::function<bool(const lt::peer_info &, bool, bool *)>;
++
++class peer_shadowban_plugin final : public lt::peer_plugin
++{
++public:
++    peer_shadowban_plugin(lt::peer_connection_handle p)
++        : m_peer_connection(p)
++    {
++    }
++
++    bool on_request(lt::peer_request const &r) override
++    {
++        if (is_shadowbanned_peer())
++        {
++            return true;
++        }
++        return peer_plugin::on_request(r);
++    }
++
++    // don't send request if peer shadowbanned to prevent use this function to leech
++    bool write_request(lt::peer_request const &r) override
++    {
++        if (is_shadowbanned_peer())
++        {
++            return true;
++        }
++        return peer_plugin::write_request(r);
++    }
++
++protected:
++    bool is_shadowbanned_peer()
++    {
++        QString peer_ip = QString::fromStdString(m_peer_connection.remote().address().to_string());
++        QStringList shadowbannedIPs =
++            CachedSettingValue<QStringList>(u"State/ShadowBannedIPs"_s, QStringList(), Algorithm::sorted<QStringList>).get();
++
++        return shadowbannedIPs.contains(peer_ip);
++    }
++
++private:
++    lt::peer_connection_handle m_peer_connection;
++};
++
++class peer_shadowban_action_plugin : public lt::torrent_plugin
++{
++public:
++    peer_shadowban_action_plugin()
++    {
++    }
++
++    std::shared_ptr<lt::peer_plugin> new_connection(lt::peer_connection_handle const &p) override
++    {
++        return std::make_shared<peer_shadowban_plugin>(p);
++    }
++};
++
++std::shared_ptr<lt::torrent_plugin> create_peer_shadowban_plugin(const lt::torrent_handle &th, client_data)
++{
++    // ignore private torrents
++    if (th.torrent_file() && th.torrent_file()->priv())
++        return nullptr;
++
++    return std::make_shared<peer_shadowban_action_plugin>();
++}
+diff --git a/src/base/bittorrent/peerinfo.cpp b/src/base/bittorrent/peerinfo.cpp
+--- a/src/base/bittorrent/peerinfo.cpp
++++ b/src/base/bittorrent/peerinfo.cpp
+@@ -32,8 +32,10 @@
+ 
+ #include <QBitArray>
+ 
++#include "base/algorithm.h"
+ #include "base/bittorrent/ltqbitarray.h"
+ #include "base/net/geoipmanager.h"
++#include "base/settingvalue.h"
+ #include "base/unicodestrings.h"
+ #include "base/utils/bytearray.h"
+ #include "peeraddress.h"
+@@ -65,7 +67,13 @@ bool PeerInfo::fromLSD() const
+ QString PeerInfo::country() const
+ {
+     if (m_country.isEmpty())
+-        m_country = Net::GeoIPManager::instance()->lookup(address().ip);
++    {
++        // The GeoIPManager is instantiated late, on the main thread and only
++        // after the session has been restored. Leave the country unset in that
++        // window (it will be retried) instead of dereferencing a null pointer.
++        if (const Net::GeoIPManager *const geoIPManager = Net::GeoIPManager::instance())
++            m_country = geoIPManager->lookup(address().ip);
++    }
+     return m_country;
+ }
+ 
+@@ -123,6 +131,19 @@ bool PeerInfo::isSeed() const
+     return static_cast<bool>(m_nativeInfo.flags & lt::peer_info::seed);
+ }
+ 
++bool PeerInfo::isShadowBanned() const
++{
++    if (!CachedSettingValue<bool>(u"BitTorrent/Session/ShadowBan"_s, false))
++    {
++        return false;
++    }
++    QString peer_ip = address().ip.toString();
++    QStringList shadowbannedIPs =
++        CachedSettingValue<QStringList>(u"State/ShadowBannedIPs"_s, QStringList(), Algorithm::sorted<QStringList>).get();
++
++    return shadowbannedIPs.contains(peer_ip);
++}
++
+ bool PeerInfo::optimisticUnchoke() const
+ {
+     return static_cast<bool>(m_nativeInfo.flags & lt::peer_info::optimistic_unchoke);
+diff --git a/src/base/bittorrent/peerinfo.h b/src/base/bittorrent/peerinfo.h
+--- a/src/base/bittorrent/peerinfo.h
++++ b/src/base/bittorrent/peerinfo.h
+@@ -62,6 +62,8 @@ namespace BitTorrent
+         bool isOnParole() const;
+         bool isSeed() const;
+ 
++        bool isShadowBanned() const;
++
+         bool optimisticUnchoke() const;
+         bool isSnubbed() const;
+         bool isUploadOnly() const;
+diff --git a/src/gui/shadowbanlistoptionsdialog.cpp b/src/gui/shadowbanlistoptionsdialog.cpp
+new file mode 100644
+--- /dev/null
++++ b/src/gui/shadowbanlistoptionsdialog.cpp
+@@ -0,0 +1,136 @@
++/*
++ * Bittorrent Client using Qt and libtorrent.
++ * Copyright (C) 2016  Alexandr Milovantsev <dzmat@yandex.ru>
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License
++ * as published by the Free Software Foundation; either version 2
++ * of the License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++ *
++ * In addition, as a special exception, the copyright holders give permission to
++ * link this program with the OpenSSL project's "OpenSSL" library (or with
++ * modified versions of it that use the same license as the "OpenSSL" library),
++ * and distribute the linked executables. You must obey the GNU General Public
++ * License in all respects for all of the code used other than "OpenSSL".  If you
++ * modify file(s), you may extend this exception to your version of the file(s),
++ * but you are not obligated to do so. If you do not wish to do so, delete this
++ * exception statement from your version.
++ */
++
++#include "shadowbanlistoptionsdialog.h"
++
++#include <QHostAddress>
++#include <QMessageBox>
++#include <QSortFilterProxyModel>
++#include <QStringListModel>
++
++#include "base/bittorrent/session.h"
++#include "base/utils/net.h"
++#include "ui_shadowbanlistoptionsdialog.h"
++#include "utils.h"
++
++#define SETTINGS_KEY(name) u"ShadowBanListOptionsDialog/" name
++
++ShadowBanListOptionsDialog::ShadowBanListOptionsDialog(QWidget *parent)
++    : QDialog(parent)
++    , m_ui(new Ui::ShadowBanListOptionsDialog)
++    , m_storeDialogSize(SETTINGS_KEY(u"Size"_s))
++    , m_model(new QStringListModel(BitTorrent::Session::instance()->shadowBannedIPs(), this))
++{
++    m_ui->setupUi(this);
++
++    connect(m_ui->buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
++
++    m_sortFilter = new QSortFilterProxyModel(this);
++    m_sortFilter->setDynamicSortFilter(true);
++    m_sortFilter->setSourceModel(m_model);
++
++    m_ui->bannedIPList->setModel(m_sortFilter);
++    m_ui->bannedIPList->sortByColumn(0, Qt::AscendingOrder);
++    m_ui->buttonBanIP->setEnabled(false);
++
++    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
++        resize(dialogSize);
++}
++
++ShadowBanListOptionsDialog::~ShadowBanListOptionsDialog()
++{
++    m_storeDialogSize = size();
++    delete m_ui;
++}
++
++void ShadowBanListOptionsDialog::on_buttonBox_accepted()
++{
++    if (m_modified)
++    {
++        // save to session
++        QStringList IPList;
++        // Operate on the m_sortFilter to grab the strings in sorted order
++        for (int i = 0; i < m_sortFilter->rowCount(); ++i)
++        {
++            QModelIndex index = m_sortFilter->index(i, 0);
++            IPList << index.data().toString();
++        }
++        BitTorrent::Session::instance()->setShadowBannedIPs(IPList);
++        QDialog::accept();
++    }
++    else
++    {
++        QDialog::reject();
++    }
++}
++
++void ShadowBanListOptionsDialog::on_buttonBanIP_clicked()
++{
++    QString ip = m_ui->txtIP->text();
++    if (!Utils::Net::isValidIP(ip))
++    {
++        QMessageBox::warning(this, tr("Warning"), tr("The entered IP address is invalid."));
++        return;
++    }
++    // the same IPv6 addresses could be written in different forms;
++    // QHostAddress::toString() result format follows RFC5952;
++    // thus we avoid duplicate entries pointing to the same address
++    ip = QHostAddress(ip).toString();
++    for (int i = 0; i < m_sortFilter->rowCount(); ++i)
++    {
++        QModelIndex index = m_sortFilter->index(i, 0);
++        if (ip == index.data().toString())
++        {
++            QMessageBox::warning(this, tr("Warning"), tr("The entered IP is already banned."));
++            return;
++        }
++    }
++
++    m_model->insertRow(m_model->rowCount());
++    m_model->setData(m_model->index(m_model->rowCount() - 1, 0), ip);
++    m_ui->txtIP->clear();
++    m_modified = true;
++}
++
++void ShadowBanListOptionsDialog::on_buttonDeleteIP_clicked()
++{
++    QModelIndexList selection = m_ui->bannedIPList->selectionModel()->selectedIndexes();
++    std::sort(selection.begin(), selection.end(), [](const QModelIndex &left, const QModelIndex &right)
++    {
++        return (left.row() > right.row());
++    });
++    for (const QModelIndex &i : selection)
++        m_sortFilter->removeRow(i.row());
++
++    m_modified = true;
++}
++
++void ShadowBanListOptionsDialog::on_txtIP_textChanged(const QString &ip)
++{
++    m_ui->buttonBanIP->setEnabled(Utils::Net::isValidIP(ip));
++}
+diff --git a/src/gui/shadowbanlistoptionsdialog.h b/src/gui/shadowbanlistoptionsdialog.h
+new file mode 100644
+--- /dev/null
++++ b/src/gui/shadowbanlistoptionsdialog.h
+@@ -0,0 +1,64 @@
++/*
++ * Bittorrent Client using Qt and libtorrent.
++ * Copyright (C) 2016  Alexandr Milovantsev <dzmat@yandex.ru>
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License
++ * as published by the Free Software Foundation; either version 2
++ * of the License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++ *
++ * In addition, as a special exception, the copyright holders give permission to
++ * link this program with the OpenSSL project's "OpenSSL" library (or with
++ * modified versions of it that use the same license as the "OpenSSL" library),
++ * and distribute the linked executables. You must obey the GNU General Public
++ * License in all respects for all of the code used other than "OpenSSL".  If you
++ * modify file(s), you may extend this exception to your version of the file(s),
++ * but you are not obligated to do so. If you do not wish to do so, delete this
++ * exception statement from your version.
++ */
++
++#pragma once
++
++#include <QDialog>
++
++#include "base/settingvalue.h"
++
++class QSortFilterProxyModel;
++class QStringListModel;
++
++namespace Ui
++{
++    class ShadowBanListOptionsDialog;
++}
++
++class ShadowBanListOptionsDialog final : public QDialog
++{
++    Q_OBJECT
++    Q_DISABLE_COPY_MOVE(ShadowBanListOptionsDialog)
++
++public:
++    explicit ShadowBanListOptionsDialog(QWidget *parent = nullptr);
++    ~ShadowBanListOptionsDialog() override;
++
++private slots:
++    void on_buttonBox_accepted();
++    void on_buttonBanIP_clicked();
++    void on_buttonDeleteIP_clicked();
++    void on_txtIP_textChanged(const QString &ip);
++
++private:
++    Ui::ShadowBanListOptionsDialog *m_ui = nullptr;
++    SettingValue<QSize> m_storeDialogSize;
++    QStringListModel *m_model = nullptr;
++    QSortFilterProxyModel *m_sortFilter = nullptr;
++    bool m_modified = false;
++};
+diff --git a/src/gui/shadowbanlistoptionsdialog.ui b/src/gui/shadowbanlistoptionsdialog.ui
+new file mode 100644
+--- /dev/null
++++ b/src/gui/shadowbanlistoptionsdialog.ui
+@@ -0,0 +1,113 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<ui version="4.0">
++ <class>ShadowBanListOptionsDialog</class>
++ <widget class="QDialog" name="ShadowBanListOptionsDialog">
++  <property name="geometry">
++   <rect>
++    <x>0</x>
++    <y>0</y>
++    <width>360</width>
++    <height>450</height>
++   </rect>
++  </property>
++  <property name="windowTitle">
++   <string>List of shadow banned IP addresses</string>
++  </property>
++  <layout class="QVBoxLayout" name="verticalLayout">
++   <item>
++    <widget class="QFrame" name="bannedIPBox">
++     <property name="enabled">
++      <bool>true</bool>
++     </property>
++     <property name="sizePolicy">
++      <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
++       <horstretch>0</horstretch>
++       <verstretch>0</verstretch>
++      </sizepolicy>
++     </property>
++     <property name="autoFillBackground">
++      <bool>true</bool>
++     </property>
++     <property name="frameShape">
++      <enum>QFrame::Panel</enum>
++     </property>
++     <property name="frameShadow">
++      <enum>QFrame::Raised</enum>
++     </property>
++     <property name="lineWidth">
++      <number>1</number>
++     </property>
++     <property name="midLineWidth">
++      <number>0</number>
++     </property>
++     <layout class="QVBoxLayout" name="verticalLayout_21">
++      <item>
++       <widget class="QTreeView" name="bannedIPList">
++        <property name="sizePolicy">
++         <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
++          <horstretch>0</horstretch>
++          <verstretch>0</verstretch>
++         </sizepolicy>
++        </property>
++        <property name="selectionMode">
++         <enum>QAbstractItemView::ExtendedSelection</enum>
++        </property>
++        <property name="rootIsDecorated">
++         <bool>false</bool>
++        </property>
++        <property name="uniformRowHeights">
++         <bool>true</bool>
++        </property>
++        <property name="itemsExpandable">
++         <bool>false</bool>
++        </property>
++        <property name="sortingEnabled">
++         <bool>true</bool>
++        </property>
++        <attribute name="headerVisible">
++         <bool>false</bool>
++        </attribute>
++       </widget>
++      </item>
++      <item>
++       <layout class="QHBoxLayout" name="horizontalLayout_18">
++        <item>
++         <widget class="QLineEdit" name="txtIP"/>
++        </item>
++        <item>
++         <widget class="QPushButton" name="buttonBanIP">
++          <property name="text">
++           <string>Ban IP</string>
++          </property>
++         </widget>
++        </item>
++        <item>
++         <widget class="QPushButton" name="buttonDeleteIP">
++          <property name="text">
++           <string>Delete</string>
++          </property>
++         </widget>
++        </item>
++       </layout>
++      </item>
++     </layout>
++    </widget>
++   </item>
++   <item>
++    <widget class="QDialogButtonBox" name="buttonBox">
++     <property name="standardButtons">
++      <set>QDialogButtonBox::Cancel|QDialogButtonBox::Ok</set>
++     </property>
++    </widget>
++   </item>
++  </layout>
++ </widget>
++ <tabstops>
++  <tabstop>bannedIPList</tabstop>
++  <tabstop>txtIP</tabstop>
++  <tabstop>buttonBanIP</tabstop>
++  <tabstop>buttonDeleteIP</tabstop>
++ </tabstops>
++ <resources/>
++ <connections/>
++</ui>

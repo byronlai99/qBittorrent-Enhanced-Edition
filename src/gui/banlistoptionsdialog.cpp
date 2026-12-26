@@ -33,8 +33,10 @@
 #include <QSortFilterProxyModel>
 #include <QStringListModel>
 
+#include "base/global.h"
 #include "base/bittorrent/session.h"
 #include "base/utils/net.h"
+#include "dialoggeometry.h"
 #include "ui_banlistoptionsdialog.h"
 #include "utils.h"
 
@@ -43,8 +45,7 @@
 BanListOptionsDialog::BanListOptionsDialog(QWidget *parent)
     : QDialog(parent)
     , m_ui(new Ui::BanListOptionsDialog)
-    , m_storeDialogSize(SETTINGS_KEY(u"Size"_s))
-    , m_model(new QStringListModel(BitTorrent::Session::instance()->bannedIPs(), this))
+    , m_model(new QStringListModel(this))
 {
     m_ui->setupUi(this);
 
@@ -58,13 +59,15 @@ BanListOptionsDialog::BanListOptionsDialog(QWidget *parent)
     m_ui->bannedIPList->sortByColumn(0, Qt::AscendingOrder);
     m_ui->buttonBanIP->setEnabled(false);
 
-    if (const QSize dialogSize = m_storeDialogSize; dialogSize.isValid())
-        resize(dialogSize);
+    if (BitTorrent::Session *session = BitTorrent::Session::instance())
+        m_model->setStringList(session->bannedIPs());
+
+    DialogGeometry::restore(this, SETTINGS_KEY(u"Geometry"_s), SETTINGS_KEY(u"Size"_s));
 }
 
 BanListOptionsDialog::~BanListOptionsDialog()
 {
-    m_storeDialogSize = size();
+    DialogGeometry::save(this, SETTINGS_KEY(u"Geometry"_s));
     delete m_ui;
 }
 
@@ -80,7 +83,8 @@ void BanListOptionsDialog::on_buttonBox_accepted()
             QModelIndex index = m_sortFilter->index(i, 0);
             IPList << index.data().toString();
         }
-        BitTorrent::Session::instance()->setBannedIPs(IPList);
+        if (BitTorrent::Session *session = BitTorrent::Session::instance())
+            session->setBannedIPs(IPList);
         QDialog::accept();
     }
     else
