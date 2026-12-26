@@ -37,7 +37,7 @@ Default dev now integrates 532 (e7160b5). See PORTING-532.md. Module 11 adds bra
 - sccache 固定 v0.22.0（6ce4d53）。历史 50714156006：17m14s，四个 SDK 缓存命中，sccache 0/279；版本由 0.21.0 自动变为 0.22.0。锁定后 50716733576 在取消前已执行的缓存查询 100% 命中。
 - b522727：Boost 单 tar.gz（排除顶层 doc，保留头文件链接目标）、Qt SDK 直接恢复，未命中才运行安装 Action。50716994626 已成功，热缓存性能仍待测。
 - eaf7f36：新增 vcpkg installed 缓存，保留二进制缓存及 vcpkg 验证；增加阶段计时。最新 CI 状态需检查，不能假设全部成功。
-- ci_windows_incremental.yaml 为手动实验：依赖独立 key、vcpkg 二进制缓存由 vcpkg 校验 ABI、libtorrent 按编译 ABI 和 OpenSSL/zlib 包版本缓存；build 快照使用依赖身份、SHA-256 校验及源码/SDK 时间戳恢复。实验仍需 Windows x64 冷/热构建和跨分支日志验收，不能替代正式 CI。
+- ci_windows_incremental.yaml 为手动实验：依赖独立 key、vcpkg 二进制缓存由 vcpkg 校验 ABI、libtorrent 按编译 ABI 和 OpenSSL/zlib 包版本缓存；build 快照使用依赖身份、SHA-256 校验及源码/SDK 时间戳恢复。Issue #2 实验日志：51936254266 7m50s、24/24、sccache 279/279；同提交热跑 51937196424 1m39s、24/24、8/8 实际执行编译命中；干净分支 51937911420 4m28s、24/24，并从 dev 默认缓存恢复 Boost v2/libtorrent v1 后提升至新 key。基线 51933477911 为 17m25s、sccache 1/278。
 - verify-smart-file-selection.yml 手动验证 08 算法及 08/09 独立、组合重建。不要恢复每次 push 自动运行。
 - 60 秒为研究目标，不是实测结果。优先检查真实日志、缓存命中和构建耗时；不要为速度删除测试。
 
@@ -51,4 +51,4 @@ Default dev now integrates 532 (e7160b5). See PORTING-532.md. Module 11 adds bra
 
 ## Module 10: CI optimization
 
-See [CI workflow templates](patches/custom/10-ci-optimization/README.md). Full workflow snapshots are portable independently of C++ patches; optional verification requires modules 08/09. Dependency-key changes are isolated to the manual incremental experiment and existing keepalive; Windows x64 cold/hot and cross-branch CI evidence is required before changing automatic EXE workflows. Keep snapshots synchronized.
+See [CI workflow templates](patches/custom/10-ci-optimization/README.md). Full workflow snapshots are portable independently of C++ patches; optional verification requires modules 08/09. Windows x64 cold/hot and cross-branch cache behavior is verified; keep snapshots synchronized when integrating cache-key changes into the automatic EXE workflow.

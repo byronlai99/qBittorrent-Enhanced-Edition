@@ -61,7 +61,8 @@ jobs:
           $compiler = (Get-Item (Get-Command cl.exe).Source).VersionInfo.FileVersion
           $vcpkg = git -C "${{ env.vcpkg_path }}" rev-parse HEAD
           $sdk = $env:WindowsSDKVersion.TrimEnd('\')
-          "id=$compiler-$sdk-$vcpkg" >> $env:GITHUB_OUTPUT
+          "abi=$compiler-$sdk" >> $env:GITHUB_OUTPUT
+          "vcpkg=$vcpkg" >> $env:GITHUB_OUTPUT
           "boost_path=$([IO.Path]::GetFullPath($env:boost_path))" >> $env:GITHUB_ENV
           "libtorrent_path=$([IO.Path]::GetFullPath($env:libtorrent_path))" >> $env:GITHUB_ENV
           "qt_cache_path=$([IO.Path]::GetFullPath("${{ github.workspace }}/../Qt"))" >> $env:GITHUB_ENV
@@ -70,13 +71,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.vcpkg_path }}/installed
-          key: vcpkg-installed-v1-x64-static-md-release-${{ steps.toolchain.outputs.id }}
+          key: vcpkg-installed-v1-x64-static-md-release-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
 
       - name: Cache vcpkg binary packages
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/vcpkg-binary-cache
-          key: vcpkg-binaries-v1-x64-static-md-release-${{ steps.toolchain.outputs.id }}
+          key: vcpkg-binaries-v1-x64-static-md-release-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
+          restore-keys: |
+            vcpkg-binaries-v1-x64-static-md-release-
 
       - name: Install dependencies with vcpkg
         run: |
@@ -104,22 +107,37 @@ jobs:
             --overlay-triplets="${{ env.vcpkg_path }}/triplets_overlay" `
             $packages
 
+      - name: Identify installed libtorrent dependencies
+        id: deps
+        run: |
+          $triplet = "${{ matrix.config.arch }}-windows-static-md-release"
+          $installed = & "${{ env.vcpkg_path }}/vcpkg.exe" list |
+            Where-Object { $_ -match "^(openssl|zlib):$triplet\s" } |
+            Sort-Object
+          if (@($installed).Count -ne 2) { throw "Expected openssl and zlib in the installed triplet" }
+          $text = [string]::Join("`n", $installed)
+          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text))).ToLowerInvariant().Substring(0, 20)
+          "vcpkg-packages=$text" >> $env:GITHUB_STEP_SUMMARY
+          "id=$hash" >> $env:GITHUB_OUTPUT
+
       - name: Cache Boost archive
         id: boost-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/boost-sdk.tar.gz
-          key: boost-sdk-archive-v2-1.91.0-x64-${{ steps.toolchain.outputs.id }}
+          key: boost-sdk-archive-v3-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-tar-gz-headers
+          restore-keys: |
+            boost-sdk-archive-v2-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-
 
       - name: Restore Boost archive
-        if: steps.boost-cache.outputs.cache-hit == 'true'
+        if: steps.boost-cache.outputs.cache-matched-key != ''
         run: |
           New-Item -ItemType Directory -Force -Path "$env:boost_path" | Out-Null
           tar.exe -xf "${{ runner.temp }}/boost-sdk.tar.gz" -C "$env:boost_path"
           if ($LASTEXITCODE -ne 0) { throw "Boost archive extraction failed" }
 
       - name: Install boost
-        if: steps.boost-cache.outputs.cache-hit != 'true'
+        if: steps.boost-cache.outputs.cache-matched-key == ''
         run: |
           $boost_url="https://archives.boost.io/release/${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}/source/boost_${{ matrix.libtorrent.boost_major_version }}_${{ matrix.libtorrent.boost_minor_version }}_${{ matrix.libtorrent.boost_patch_version }}.tar.gz"
           $boost_url2="https://sourceforge.net/projects/boost/files/boost/${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}/boost_${{ matrix.libtorrent.boost_major_version }}_${{ matrix.libtorrent.boost_minor_version }}_${{ matrix.libtorrent.boost_patch_version }}.tar.gz"
@@ -140,11 +158,18 @@ jobs:
             --with-headers
 
       - name: Pack Boost SDK
-        if: steps.boost-cache.outputs.cache-hit != 'true'
+        if: steps.boost-cache.outputs.cache-matched-key == ''
         run: |
           # Preserve all header targets and build metadata; omit only top-level documentation.
           tar.exe -caf "${{ runner.temp }}/boost-sdk.tar.gz" --exclude=./doc -C "$env:boost_path" .
           if ($LASTEXITCODE -ne 0) { throw "Boost archive creation failed" }
+
+      - name: Save Boost archive
+        if: steps.boost-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/boost-sdk.tar.gz
+          key: boost-sdk-archive-v3-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-tar-gz-headers
 
       - name: Restore Qt SDK
         id: qt-cache
@@ -174,14 +199,16 @@ jobs:
 
       - name: Cache libtorrent
         id: libtorrent-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             ${{ env.libtorrent_path }}/install
-          key: libtorrent-v1-2.1.2-boost-1.91.0-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.id }}
+          key: libtorrent-v2-${{ matrix.libtorrent.version }}-boost-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.abi }}-deps-${{ steps.deps.outputs.id }}
+          restore-keys: |
+            libtorrent-v1-${{ matrix.libtorrent.version }}-boost-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
 
       - name: Install libtorrent
-        if: steps.libtorrent-cache.outputs.cache-hit != 'true'
+        if: steps.libtorrent-cache.outputs.cache-matched-key == ''
         run: |
           git clone `
             --branch v${{ matrix.libtorrent.version }} `
@@ -208,6 +235,13 @@ jobs:
             ${{ matrix.libtorrent.libt_build_flags }}
           cmake --build build
           cmake --install build
+
+      - name: Save libtorrent
+        if: steps.libtorrent-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.libtorrent_path }}/install
+          key: libtorrent-v2-${{ matrix.libtorrent.version }}-boost-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.abi }}-deps-${{ steps.deps.outputs.id }}
 
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
