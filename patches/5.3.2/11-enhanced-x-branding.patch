@@ -1,0 +1,56 @@
+diff --git a/src/base/bittorrent/sessionimpl.cpp b/src/base/bittorrent/sessionimpl.cpp
+--- a/src/base/bittorrent/sessionimpl.cpp
++++ b/src/base/bittorrent/sessionimpl.cpp
+@@ -136,7 +136,7 @@ const std::chrono::seconds FREEDISKSPACE_CHECK_TIMEOUT = 30s;
+ namespace
+ {
+     const char PEER_ID[] = "qB";
+-    const auto USER_AGENT = QStringLiteral("qBittorrent Enhanced/" QBT_VERSION_2);
++    const auto USER_AGENT = QStringLiteral("qBittorrent EX/" QBT_VERSION_2);
+     const QString DEFAULT_DHT_BOOTSTRAP_NODES = u"dht.libtorrent.org:25401, dht.transmissionbt.com:6881, router.bt.ouinet.work:6881"_s;
+ 
+     Path makeUniqueFilePath(const Path &dirPath, const QString &baseName, const QString &extension)
+diff --git a/src/gui/aboutdialog.cpp b/src/gui/aboutdialog.cpp
+--- a/src/gui/aboutdialog.cpp
++++ b/src/gui/aboutdialog.cpp
+@@ -56,7 +56,7 @@ AboutDialog::AboutDialog(QWidget *parent)
+     m_ui->setupUi(this);
+ 
+     // Title
+-    m_ui->labelName->setText(QStringLiteral("<b><h2>qBittorrent Enhanced Edition " QBT_VERSION " (%1-bit)</h2></b>").arg(QT_POINTER_SIZE * 8));
++    m_ui->labelName->setText(QStringLiteral("<b><h2>qBittorrent Enhanced X " QBT_VERSION " (%1-bit)</h2></b>").arg(QT_POINTER_SIZE * 8));
+ 
+     m_ui->logo->setPixmap(UIThemeManager::instance()->getScaledPixmap(u"qbittorrent-tray"_s, 32));
+ 
+@@ -71,6 +71,7 @@ AboutDialog::AboutDialog(QWidget *parent)
+         u"<tr><td>%5</td><td><a href=\"https://bugs.qbittorrent.org\">https://bugs.qbittorrent.org</a></td></tr>"
+         u"<tr><td>%6</td><td><a href=\"https://github.com/c0re100/qBittorrent-Enhanced-Edition\">GitHub Repo</a></td></tr>"
+         u"<tr><td>%7</td><td><a href=\"https://t.me/loli_make_the_world_great_again\">Husky</a></td></tr>"
++        u"<tr><td>%8</td><td><a href=\"https://github.com/byronlai99/qBittorrent-Enhanced-Edition\">GitHub Repo</a></td></tr>"
+         u"</table>"
+         u"</p>"_s
+         .arg(tr("An advanced BitTorrent client programmed in C++, based on Qt toolkit and libtorrent-rasterbar.")
+@@ -79,8 +80,9 @@ AboutDialog::AboutDialog(QWidget *parent)
+             , tr("Home Page:")
+             , tr("Forum:")
+             , tr("Bug Tracker:")
+-            , tr("Enhanced Edition:")
+-            , tr("Maintainer:"));
++            , tr("Upstream EE:")
++            , tr("Maintainer:")
++            , tr("Enhanced X:"));
+     m_ui->labelAbout->setText(aboutText);
+ 
+     m_ui->labelMascot->setPixmap(Utils::Gui::scaledPixmap(Path(u":/icons/mascot.png"_s)));
+diff --git a/src/gui/mainwindow.cpp b/src/gui/mainwindow.cpp
+--- a/src/gui/mainwindow.cpp
++++ b/src/gui/mainwindow.cpp
+@@ -593,7 +593,7 @@ void MainWindow::setTitleSuffix(const QString &suffix)
+ {
+     const auto emDash = QChar(0x2014);
+     const QString separator = u' ' + emDash + u' ';
+-    m_windowTitle = QStringLiteral("qBittorrent Enhanced Edition " QBT_VERSION)
++    m_windowTitle = QStringLiteral("qBittorrent Enhanced X " QBT_VERSION)
+         + (!suffix.isEmpty() ? (separator + suffix) : QString());
+ 
+     refreshWindowTitle();

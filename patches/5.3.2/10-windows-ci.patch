@@ -1,0 +1,1513 @@
+diff --git a/.github/workflows/ci_file_health.yaml b/.github/workflows/ci_file_health.yaml
+--- a/.github/workflows/ci_file_health.yaml
++++ b/.github/workflows/ci_file_health.yaml
+@@ -1,6 +1,7 @@
+ name: CI - File health
+ 
+-on: [pull_request, push]
++on:
++  workflow_dispatch:
+ 
+ permissions: {}
+ 
+diff --git a/.github/workflows/ci_macos.yaml b/.github/workflows/ci_macos.yaml
+--- a/.github/workflows/ci_macos.yaml
++++ b/.github/workflows/ci_macos.yaml
+@@ -1,6 +1,7 @@
+ name: CI - macOS
+ 
+-on: [pull_request, push]
++on:
++  workflow_dispatch:
+ 
+ permissions: {}
+ 
+diff --git a/.github/workflows/ci_python.yaml b/.github/workflows/ci_python.yaml
+--- a/.github/workflows/ci_python.yaml
++++ b/.github/workflows/ci_python.yaml
+@@ -1,6 +1,7 @@
+ name: CI - Python
+ 
+-on: [pull_request, push]
++on:
++  workflow_dispatch:
+ 
+ permissions: {}
+ 
+diff --git a/.github/workflows/ci_ubuntu.yaml b/.github/workflows/ci_ubuntu.yaml
+--- a/.github/workflows/ci_ubuntu.yaml
++++ b/.github/workflows/ci_ubuntu.yaml
+@@ -1,6 +1,7 @@
+ name: CI - Ubuntu
+ 
+-on: [pull_request, push]
++on:
++  workflow_dispatch:
+ 
+ permissions: {}
+ 
+diff --git a/.github/workflows/ci_webui.yaml b/.github/workflows/ci_webui.yaml
+--- a/.github/workflows/ci_webui.yaml
++++ b/.github/workflows/ci_webui.yaml
+@@ -1,6 +1,7 @@
+ name: CI - WebUI
+ 
+-on: [pull_request, push]
++on:
++  workflow_dispatch:
+ 
+ permissions: {}
+ 
+diff --git a/.github/workflows/ci_windows.yaml b/.github/workflows/ci_windows.yaml
+--- a/.github/workflows/ci_windows.yaml
++++ b/.github/workflows/ci_windows.yaml
+@@ -1,12 +1,13 @@
+ name: CI - Windows
+ 
+-on: [pull_request, push]
++on:
++  workflow_dispatch:
+ 
+ permissions: {}
+ 
+ concurrency:
+-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+-  cancel-in-progress: ${{ github.head_ref != '' }}
++  group: ${{ github.workflow }}-${{ github.ref }}
++  cancel-in-progress: true
+ 
+ jobs:
+   ci:
+@@ -19,16 +20,6 @@ jobs:
+       fail-fast: false
+       matrix:
+         libtorrent:
+-          - version: "2.1.3"
+-            boost_major_version: "1"
+-            boost_minor_version: "91"
+-            boost_patch_version: "0"
+-            libt_build_flags: ""
+-          - version: "2.0.16"
+-            boost_major_version: "1"
+-            boost_minor_version: "91"
+-            boost_patch_version: "0"
+-            libt_build_flags: ""
+           - version: "1.2.20"
+             boost_major_version: "1"
+             boost_minor_version: "86"
+@@ -64,16 +55,35 @@ jobs:
+           where.exe ninja
+           ninja --version
+ 
+-      # https://learn.microsoft.com/en-us/vcpkg/users/binarycaching#gha
+-      - name: Set variables for vcpkg
+-        uses: actions/github-script@v9
++      - name: Identify dependency toolchain
++        id: toolchain
++        run: |
++          $compiler = (Get-Item (Get-Command cl.exe).Source).VersionInfo.FileVersion
++          $vcpkg = git -C "${{ env.vcpkg_path }}" rev-parse HEAD
++          $sdk = $env:WindowsSDKVersion.TrimEnd('\')
++          "abi=$compiler-$sdk" >> $env:GITHUB_OUTPUT
++          "vcpkg=$vcpkg" >> $env:GITHUB_OUTPUT
++          "boost_path=$([IO.Path]::GetFullPath($env:boost_path))" >> $env:GITHUB_ENV
++          "libtorrent_path=$([IO.Path]::GetFullPath($env:libtorrent_path))" >> $env:GITHUB_ENV
++          "qt_cache_path=$([IO.Path]::GetFullPath("${{ github.workspace }}/../Qt"))" >> $env:GITHUB_ENV
++
++      - name: Cache vcpkg installed packages
++        uses: actions/cache@v4
++        with:
++          path: ${{ env.vcpkg_path }}/installed
++          key: vcpkg-installed-v1-x64-static-md-release-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
++
++      - name: Cache vcpkg binary packages
++        uses: actions/cache@v4
+         with:
+-          script: |
+-            core.exportVariable('ACTIONS_CACHE_URL', (process.env.ACTIONS_CACHE_URL || ''));
+-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', (process.env.ACTIONS_RUNTIME_TOKEN || ''));
++          path: ${{ runner.temp }}/vcpkg-binary-cache
++          key: vcpkg-binaries-v1-x64-static-md-release-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
++          restore-keys: |
++            vcpkg-binaries-v1-x64-static-md-release-
+ 
+       - name: Install dependencies with vcpkg
+         run: |
++          New-Item -ItemType Directory -Force -Path "${{ runner.temp }}/vcpkg-binary-cache" | Out-Null
+           # create our own triplet
+           New-Item `
+             -Force `
+@@ -91,16 +101,43 @@ jobs:
+             "boost-build:${{ matrix.config.arch }}-windows-static-md-release",
+             "openssl:${{ matrix.config.arch }}-windows-static-md-release",
+             "zlib:${{ matrix.config.arch }}-windows-static-md-release"
+-          ${{ env.vcpkg_path }}/vcpkg.exe upgrade `
+-            --no-dry-run `
+-            --overlay-triplets="${{ env.vcpkg_path }}/triplets_overlay"
+           ${{ env.vcpkg_path }}/vcpkg.exe install `
+-            --binarysource="clear;x-gha,readwrite" `
++            --binarysource="clear;files,${{ runner.temp }}/vcpkg-binary-cache,readwrite" `
+             --clean-after-build `
+             --overlay-triplets="${{ env.vcpkg_path }}/triplets_overlay" `
+             $packages
+ 
++      - name: Identify installed libtorrent dependencies
++        id: deps
++        run: |
++          $triplet = "${{ matrix.config.arch }}-windows-static-md-release"
++          $installed = & "${{ env.vcpkg_path }}/vcpkg.exe" list |
++            Where-Object { $_ -match "^(openssl|zlib):$triplet\s" } |
++            Sort-Object
++          if (@($installed).Count -ne 2) { throw "Expected openssl and zlib in the installed triplet" }
++          $text = [string]::Join("`n", $installed)
++          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text))).ToLowerInvariant().Substring(0, 20)
++          "vcpkg-packages=$text" >> $env:GITHUB_STEP_SUMMARY
++          "id=$hash" >> $env:GITHUB_OUTPUT
++
++      - name: Cache Boost archive
++        id: boost-cache
++        uses: actions/cache/restore@v4
++        with:
++          path: ${{ runner.temp }}/boost-sdk.tar.gz
++          key: boost-sdk-archive-v3-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-tar-gz-headers
++          restore-keys: |
++            boost-sdk-archive-v2-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-
++
++      - name: Restore Boost archive
++        if: steps.boost-cache.outputs.cache-matched-key != ''
++        run: |
++          New-Item -ItemType Directory -Force -Path "$env:boost_path" | Out-Null
++          tar.exe -xf "${{ runner.temp }}/boost-sdk.tar.gz" -C "$env:boost_path"
++          if ($LASTEXITCODE -ne 0) { throw "Boost archive extraction failed" }
++
+       - name: Install boost
++        if: steps.boost-cache.outputs.cache-matched-key == ''
+         run: |
+           $boost_url="https://archives.boost.io/release/${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}/source/boost_${{ matrix.libtorrent.boost_major_version }}_${{ matrix.libtorrent.boost_minor_version }}_${{ matrix.libtorrent.boost_patch_version }}.tar.gz"
+           $boost_url2="https://sourceforge.net/projects/boost/files/boost/${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}/boost_${{ matrix.libtorrent.boost_major_version }}_${{ matrix.libtorrent.boost_minor_version }}_${{ matrix.libtorrent.boost_patch_version }}.tar.gz"
+@@ -120,7 +157,29 @@ jobs:
+             --stagedir=.\ `
+             --with-headers
+ 
++      - name: Pack Boost SDK
++        if: steps.boost-cache.outputs.cache-matched-key == ''
++        run: |
++          # Preserve all header targets and build metadata; omit only top-level documentation.
++          tar.exe -caf "${{ runner.temp }}/boost-sdk.tar.gz" --exclude=./doc -C "$env:boost_path" .
++          if ($LASTEXITCODE -ne 0) { throw "Boost archive creation failed" }
++
++      - name: Save Boost archive
++        if: steps.boost-cache.outputs.cache-hit != 'true'
++        uses: actions/cache/save@v4
++        with:
++          path: ${{ runner.temp }}/boost-sdk.tar.gz
++          key: boost-sdk-archive-v3-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-tar-gz-headers
++
++      - name: Restore Qt SDK
++        id: qt-cache
++        uses: actions/cache@v4
++        with:
++          path: ${{ env.qt_cache_path }}
++          key: qt-sdk-v1-windows-6.10.3-msvc2022-64-base-svg-tools-imageformats
++
+       - name: Install Qt
++        if: steps.qt-cache.outputs.cache-hit != 'true'
+         uses: jurplel/install-qt-action@v4
+         with:
+           version: "6.10.3"
+@@ -129,7 +188,27 @@ jobs:
+           modules: qtimageformats
+           cache: true
+ 
++      - name: Set Qt environment
++        run: |
++          $qt = [IO.Path]::GetFullPath("${{ github.workspace }}/../Qt/6.10.3/msvc2022_64")
++          if (!(Test-Path "$qt/bin/Qt6Core.dll") -or !(Test-Path "$qt/lib/cmake/Qt6/Qt6Config.cmake")) { throw "Qt SDK incomplete" }
++          "Qt_ROOT_DIR=$qt" >> $env:GITHUB_ENV
++          "QT_PLUGIN_PATH=$qt/plugins" >> $env:GITHUB_ENV
++          "QML2_IMPORT_PATH=$qt/qml" >> $env:GITHUB_ENV
++          "$qt/bin" >> $env:GITHUB_PATH
++
++      - name: Cache libtorrent
++        id: libtorrent-cache
++        uses: actions/cache/restore@v4
++        with:
++          path: |
++            ${{ env.libtorrent_path }}/install
++          key: libtorrent-v2-${{ matrix.libtorrent.version }}-boost-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.abi }}-deps-${{ steps.deps.outputs.id }}
++          restore-keys: |
++            libtorrent-v1-${{ matrix.libtorrent.version }}-boost-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
++
+       - name: Install libtorrent
++        if: steps.libtorrent-cache.outputs.cache-matched-key == ''
+         run: |
+           git clone `
+             --branch v${{ matrix.libtorrent.version }} `
+@@ -144,9 +223,8 @@ jobs:
+           cmake `
+             -B build `
+             -G "Ninja" `
+-            -DCMAKE_BUILD_TYPE=RelWithDebInfo `
++            -DCMAKE_BUILD_TYPE=Release `
+             -DCMAKE_CXX_STANDARD=20 `
+-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON `
+             -DCMAKE_INSTALL_PREFIX="${{ env.libtorrent_path }}/install" `
+             -DCMAKE_TOOLCHAIN_FILE="${{ env.vcpkg_path }}/scripts/buildsystems/vcpkg.cmake" `
+             -DBOOST_ROOT="${{ env.boost_path }}/lib/cmake" `
+@@ -158,33 +236,54 @@ jobs:
+           cmake --build build
+           cmake --install build
+ 
++      - name: Save libtorrent
++        if: steps.libtorrent-cache.outputs.cache-hit != 'true'
++        uses: actions/cache/save@v4
++        with:
++          path: ${{ env.libtorrent_path }}/install
++          key: libtorrent-v2-${{ matrix.libtorrent.version }}-boost-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.abi }}-deps-${{ steps.deps.outputs.id }}
++
++      - name: Setup sccache
++        uses: mozilla-actions/sccache-action@v0.0.9
++        with:
++          version: "v0.22.0"
++
+       - name: Build qBittorrent
++        env:
++          SCCACHE_GHA_ENABLED: "true"
+         run: |
+           $env:CXXFLAGS+="/DQT_FORCE_ASSERTS /WX"
++          $phase = [Diagnostics.Stopwatch]::StartNew()
+           cmake `
+             -B build `
+             -G "Ninja" `
+-            -DCMAKE_BUILD_TYPE=RelWithDebInfo `
+-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON `
++            -DCMAKE_BUILD_TYPE=Release `
+             -DCMAKE_TOOLCHAIN_FILE="${{ env.vcpkg_path }}/scripts/buildsystems/vcpkg.cmake" `
+             -DBOOST_ROOT="${{ env.boost_path }}/lib/cmake" `
+             -DLibtorrentRasterbar_DIR="${{ env.libtorrent_path }}/install/lib/cmake/LibtorrentRasterbar" `
++            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
+             -DMSVC_RUNTIME_DYNAMIC=ON `
+             -DTESTING=ON `
+             -DVCPKG_TARGET_TRIPLET=${{ matrix.config.arch }}-windows-static-md-release `
+-            -DVERBOSE_CONFIGURE=ON `
+-            --graphviz=build/target_graph.dot
+-          cmake --build build --target qbt_update_translations
++            -DVERBOSE_CONFIGURE=ON
++          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
++          "Configure: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
++          $phase.Restart()
+           cmake --build build
++          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
++          "Build: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
++          $phase.Restart()
+           cmake --build build --target check
++          if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
++          "Tests: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
++          sccache --show-stats
+ 
+       - name: Prepare build artifacts
+         run: |
+           mkdir upload
+           mkdir upload/qBittorrent
+           # binaries
+           copy build/qbittorrent.exe upload/qBittorrent
+-          copy build/qbittorrent.pdb upload/qBittorrent
+           copy dist/windows/qt.conf upload/qBittorrent
+           # runtimes
+           copy "${{ env.Qt_ROOT_DIR }}/bin/Qt6Core.dll" upload/qBittorrent
+@@ -215,36 +314,30 @@ jobs:
+           copy "${{ env.Qt_ROOT_DIR }}/plugins/styles/qmodernwindowsstyle.dll" upload/qBittorrent/plugins/styles
+           mkdir upload/qBittorrent/plugins/tls
+           copy "${{ env.Qt_ROOT_DIR }}/plugins/tls/qschannelbackend.dll" upload/qBittorrent/plugins/tls
+-          # cmake additionals
+-          mkdir upload/cmake
+-          copy build/compile_commands.json upload/cmake
+-          copy build/target_graph.dot upload/cmake
+-          mkdir upload/cmake/libtorrent
+-          copy ${{ env.libtorrent_path }}/build/compile_commands.json upload/cmake/libtorrent
++
+ 
+       - name: Upload build artifacts
+         uses: actions/upload-artifact@v7
+         with:
+           name: qBittorrent-CI_Windows-${{ matrix.config.arch }}_libtorrent-${{ matrix.libtorrent.version }}
+           path: upload
+ 
+-      - name: Install NSIS
+-        uses: repolevedavaj/install-nsis@65a75ea79c3d1ddde868e98b7f9447e2e623401c # v1.3.0
+-        with:
+-          nsis-version: '3.12'
+-
+-      - name: Create installer
++      - name: Summarize completed CI stages
++        if: always()
++        env:
++          GH_TOKEN: ${{ github.token }}
+         run: |
+-          7z x -o"dist/windows/" "dist/windows/NSISPlugins.zip"
+-          makensis `
+-            /DQBT_CPU_ARCH="${{ matrix.config.arch }}" `
+-            /DQBT_DIST_DIR="../../upload/qBittorrent" `
+-            /WX `
+-            dist/windows/qbittorrent.nsi
+-          move "dist/windows/qbittorrent_*_setup.exe" "qBittorrent-CI_Windows-${{ matrix.config.arch }}_libtorrent-${{ matrix.libtorrent.version }}-setup.exe"
+-
+-      - name: Upload installer
+-        uses: actions/upload-artifact@v7
+-        with:
+-          archive: false
+-          path: qBittorrent-CI_Windows-${{ matrix.config.arch }}_libtorrent-${{ matrix.libtorrent.version }}-setup.exe
++          try {
++            $jobs = gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs" | ConvertFrom-Json
++            if ($LASTEXITCODE -ne 0) { throw "Job timing API unavailable" }
++            $job = $jobs.jobs | Where-Object { $_.name -eq "Build (${{ matrix.libtorrent.version }}, ${{ matrix.config.arch }})" } | Select-Object -First 1
++            "### Completed stage timings" >> $env:GITHUB_STEP_SUMMARY
++            "| Stage | Seconds | Result |" >> $env:GITHUB_STEP_SUMMARY
++            "| --- | ---: | --- |" >> $env:GITHUB_STEP_SUMMARY
++            foreach ($step in $job.steps) {
++              if ($step.started_at -and $step.completed_at) {
++                $seconds = ([DateTimeOffset]$step.completed_at - [DateTimeOffset]$step.started_at).TotalSeconds
++                "| $($step.name) | $seconds | $($step.conclusion) |" >> $env:GITHUB_STEP_SUMMARY
++              }
++            }
++          } catch { Write-Warning $_ }
+diff --git a/.github/workflows/ci_windows_cache_keepalive.yaml b/.github/workflows/ci_windows_cache_keepalive.yaml
+new file mode 100644
+--- /dev/null
++++ b/.github/workflows/ci_windows_cache_keepalive.yaml
+@@ -0,0 +1,107 @@
++name: CI - Windows Cache Keepalive
++on:
++  schedule:
++    - cron: '41 2 1,6,11,16,21,26 * *'
++  workflow_dispatch:
++permissions:
++  contents: read
++concurrency:
++  group: windows-cache-keepalive
++  cancel-in-progress: true
++jobs:
++  keepalive:
++    if: github.ref == 'refs/heads/dev'
++    runs-on: windows-latest
++    timeout-minutes: 15
++    strategy:
++      fail-fast: false
++      matrix:
++        include:
++          - libtorrent: "1.2.20"
++            boost: "1.86.0"
++          - libtorrent: "2.1.2"
++            boost: "1.91.0"
++    env:
++      boost_path: "${{ github.workspace }}/../boost"
++      libtorrent_path: "${{ github.workspace }}/../libtorrent"
++      vcpkg_path: "c:/vcpkg"
++    steps:
++      - name: Checkout repository
++        uses: actions/checkout@v7
++        with:
++          persist-credentials: false
++
++      - name: Setup devcmd
++        uses: TheMrMilchmann/setup-msvc-dev@v4
++        with:
++          arch: ${{ 'x64' }}
++
++      - name: Identify dependency toolchain
++        id: toolchain
++        run: |
++          $compiler = (Get-Item (Get-Command cl.exe).Source).VersionInfo.FileVersion
++          $vcpkg = git -C "${{ env.vcpkg_path }}" rev-parse HEAD
++          $sdk = $env:WindowsSDKVersion.TrimEnd('\')
++          "abi=$compiler-$sdk" >> $env:GITHUB_OUTPUT
++          "vcpkg=$vcpkg" >> $env:GITHUB_OUTPUT
++          "boost_path=$([IO.Path]::GetFullPath($env:boost_path))" >> $env:GITHUB_ENV
++          "libtorrent_path=$([IO.Path]::GetFullPath($env:libtorrent_path))" >> $env:GITHUB_ENV
++          "qt_cache_path=$([IO.Path]::GetFullPath("${{ github.workspace }}/../Qt"))" >> $env:GITHUB_ENV
++
++      - name: Cache vcpkg installed packages
++        uses: actions/cache/restore@v4
++        with:
++          path: ${{ env.vcpkg_path }}/installed
++          key: vcpkg-installed-v1-x64-static-md-release-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
++
++      - name: Cache vcpkg binary packages
++        uses: actions/cache/restore@v4
++        with:
++          path: ${{ runner.temp }}/vcpkg-binary-cache
++          key: vcpkg-binaries-v1-x64-static-md-release-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
++          restore-keys: |
++            vcpkg-binaries-v1-x64-static-md-release-
++
++      - name: Identify installed libtorrent dependencies
++        id: deps
++        run: |
++          $triplet = "x64-windows-static-md-release"
++          $installed = & "${{ env.vcpkg_path }}/vcpkg.exe" list |
++            Where-Object { $_ -match "^(openssl|zlib):$triplet\s" } |
++            Sort-Object
++          if (@($installed).Count -eq 2) {
++            $text = [string]::Join("`n", $installed)
++            $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text))).ToLowerInvariant().Substring(0, 20)
++            "id=$hash" >> $env:GITHUB_OUTPUT
++            "vcpkg packages available for libtorrent cache" >> $env:GITHUB_STEP_SUMMARY
++          } else {
++            "id=missing" >> $env:GITHUB_OUTPUT
++            "vcpkg installed cache missed; libtorrent keepalive skipped" >> $env:GITHUB_STEP_SUMMARY
++          }
++
++      - name: Cache Boost archive
++        id: boost-cache
++        uses: actions/cache/restore@v4
++        with:
++          path: ${{ runner.temp }}/boost-sdk.tar.gz
++          key: boost-sdk-archive-v3-${{ matrix.boost }}-x64-tar-gz-headers
++          restore-keys: |
++            boost-sdk-archive-v2-${{ matrix.boost }}-x64-
++
++      - name: Restore Qt SDK
++        id: qt-cache
++        uses: actions/cache/restore@v4
++        with:
++          path: ${{ env.qt_cache_path }}
++          key: qt-sdk-v1-windows-6.10.3-msvc2022-64-base-svg-tools-imageformats
++
++      - name: Cache libtorrent
++        if: steps.deps.outputs.id != 'missing'
++        id: libtorrent-cache
++        uses: actions/cache/restore@v4
++        with:
++          path: |
++            ${{ env.libtorrent_path }}/install
++          key: libtorrent-v2-${{ matrix.libtorrent }}-boost-${{ matrix.boost }}-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.abi }}-deps-${{ steps.deps.outputs.id }}
++          restore-keys: |
++            libtorrent-v1-${{ matrix.libtorrent }}-boost-${{ matrix.boost }}-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
+diff --git a/.github/workflows/ci_windows_exe.yaml b/.github/workflows/ci_windows_exe.yaml
+new file mode 100644
+--- /dev/null
++++ b/.github/workflows/ci_windows_exe.yaml
+@@ -0,0 +1,314 @@
++name: CI - Windows (5.3.2 EXE)
++
++on:
++  push:
++    branches: ['dev', '532']
++    paths:
++      - 'src/**'
++      - 'test/**'
++      - 'cmake/**'
++      - 'dist/**'
++      - 'CMakeLists.txt'
++      - '.github/workflows/ci_windows_exe.yaml'
++  workflow_dispatch:
++
++permissions: {}
++
++concurrency:
++  group: ${{ github.workflow }}-${{ github.ref }}
++  cancel-in-progress: true
++
++jobs:
++  ci:
++    name: Build (${{ matrix.libtorrent.version }}, ${{ matrix.config.arch }})
++    runs-on: ${{ matrix.config.os }}
++    permissions:
++      actions: write
++
++    strategy:
++      fail-fast: false
++      matrix:
++        libtorrent:
++          - version: "1.2.20"
++            boost_major_version: "1"
++            boost_minor_version: "86"
++            boost_patch_version: "0"
++            libt_build_flags: ""
++        config:
++        - os: windows-latest
++          arch: x64
++          qt_arch: win64_msvc2022_64
++
++    env:
++      boost_path: "${{ github.workspace }}/../boost"
++      libtorrent_path: "${{ github.workspace }}/../libtorrent"
++      vcpkg_path: "c:/vcpkg"
++
++    steps:
++      - name: Checkout repository
++        uses: actions/checkout@v7
++        with:
++          persist-credentials: false
++
++      - name: Setup devcmd
++        uses: TheMrMilchmann/setup-msvc-dev@v4
++        with:
++          arch: ${{ matrix.config.arch }}
++
++      - name: Install build tools
++        run: |
++          if ((Get-Command "ninja.exe" -ErrorAction SilentlyContinue) -eq $null)
++          {
++            choco install ninja
++          }
++          where.exe ninja
++          ninja --version
++
++      - name: Identify dependency toolchain
++        id: toolchain
++        run: |
++          $compiler = (Get-Item (Get-Command cl.exe).Source).VersionInfo.FileVersion
++          $vcpkg = git -C "${{ env.vcpkg_path }}" rev-parse HEAD
++          $sdk = $env:WindowsSDKVersion.TrimEnd('\')
++          "abi=$compiler-$sdk" >> $env:GITHUB_OUTPUT
++          "vcpkg=$vcpkg" >> $env:GITHUB_OUTPUT
++          "boost_path=$([IO.Path]::GetFullPath($env:boost_path))" >> $env:GITHUB_ENV
++          "libtorrent_path=$([IO.Path]::GetFullPath($env:libtorrent_path))" >> $env:GITHUB_ENV
++          "qt_cache_path=$([IO.Path]::GetFullPath("${{ github.workspace }}/../Qt"))" >> $env:GITHUB_ENV
++
++      - name: Cache vcpkg installed packages
++        uses: actions/cache@v4
++        with:
++          path: ${{ env.vcpkg_path }}/installed
++          key: vcpkg-installed-v1-x64-static-md-release-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
++
++      - name: Cache vcpkg binary packages
++        uses: actions/cache@v4
++        with:
++          path: ${{ runner.temp }}/vcpkg-binary-cache
++          key: vcpkg-binaries-v1-x64-static-md-release-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
++          restore-keys: |
++            vcpkg-binaries-v1-x64-static-md-release-
++
++      - name: Install dependencies with vcpkg
++        run: |
++          New-Item -ItemType Directory -Force -Path "${{ runner.temp }}/vcpkg-binary-cache" | Out-Null
++          # create our own triplet
++          New-Item `
++            -Force `
++            -ItemType File `
++            -Path "${{ env.vcpkg_path }}/triplets_overlay/${{ matrix.config.arch }}-windows-static-md-release.cmake"
++          # OpenSSL isn't compatible with `/guard:cf` flag so we omit it for now, see: https://github.com/openssl/openssl/issues/22554
++          Add-Content `
++            -Path "${{ env.vcpkg_path }}/triplets_overlay/${{ matrix.config.arch }}-windows-static-md-release.cmake" `
++            -Value @("set(VCPKG_TARGET_ARCHITECTURE ${{ matrix.config.arch }})",
++              "set(VCPKG_LIBRARY_LINKAGE static)",
++              "set(VCPKG_CRT_LINKAGE dynamic)",
++              "set(VCPKG_BUILD_TYPE release)")
++          # clear buildtrees after each package installation to reduce disk space requirements
++          $packages = `
++            "boost-build:${{ matrix.config.arch }}-windows-static-md-release",
++            "openssl:${{ matrix.config.arch }}-windows-static-md-release",
++            "zlib:${{ matrix.config.arch }}-windows-static-md-release"
++          ${{ env.vcpkg_path }}/vcpkg.exe install `
++            --binarysource="clear;files,${{ runner.temp }}/vcpkg-binary-cache,readwrite" `
++            --clean-after-build `
++            --overlay-triplets="${{ env.vcpkg_path }}/triplets_overlay" `
++            $packages
++
++      - name: Identify installed libtorrent dependencies
++        id: deps
++        run: |
++          $triplet = "${{ matrix.config.arch }}-windows-static-md-release"
++          $installed = & "${{ env.vcpkg_path }}/vcpkg.exe" list |
++            Where-Object { $_ -match "^(openssl|zlib):$triplet\s" } |
++            Sort-Object
++          if (@($installed).Count -ne 2) { throw "Expected openssl and zlib in the installed triplet" }
++          $text = [string]::Join("`n", $installed)
++          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text))).ToLowerInvariant().Substring(0, 20)
++          "vcpkg-packages=$text" >> $env:GITHUB_STEP_SUMMARY
++          "id=$hash" >> $env:GITHUB_OUTPUT
++
++      - name: Cache Boost archive
++        id: boost-cache
++        uses: actions/cache/restore@v4
++        with:
++          path: ${{ runner.temp }}/boost-sdk.tar.gz
++          key: boost-sdk-archive-v3-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-tar-gz-headers
++          restore-keys: |
++            boost-sdk-archive-v2-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-
++
++      - name: Restore Boost archive
++        if: steps.boost-cache.outputs.cache-matched-key != ''
++        run: |
++          New-Item -ItemType Directory -Force -Path "$env:boost_path" | Out-Null
++          tar.exe -xf "${{ runner.temp }}/boost-sdk.tar.gz" -C "$env:boost_path"
++          if ($LASTEXITCODE -ne 0) { throw "Boost archive extraction failed" }
++
++      - name: Install boost
++        if: steps.boost-cache.outputs.cache-matched-key == ''
++        run: |
++          $boost_url="https://archives.boost.io/release/${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}/source/boost_${{ matrix.libtorrent.boost_major_version }}_${{ matrix.libtorrent.boost_minor_version }}_${{ matrix.libtorrent.boost_patch_version }}.tar.gz"
++          $boost_url2="https://sourceforge.net/projects/boost/files/boost/${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}/boost_${{ matrix.libtorrent.boost_major_version }}_${{ matrix.libtorrent.boost_minor_version }}_${{ matrix.libtorrent.boost_patch_version }}.tar.gz"
++          curl -L -o "${{ runner.temp }}/boost.tar.gz" "$boost_url"
++          tar -xf "${{ runner.temp }}/boost.tar.gz" -C "${{ github.workspace }}/.."
++          if ($LastExitCode -ne 0)
++          {
++            curl -L -o "${{ runner.temp }}/boost.tar.gz" "$boost_url2"
++            tar -xf "${{ runner.temp }}/boost.tar.gz" -C "${{ github.workspace }}/.."
++          }
++          move "${{ github.workspace }}/../boost_*" "${{ env.boost_path }}"
++          cd "${{ env.boost_path }}"
++          #.\bootstrap.bat
++          ${{ env.vcpkg_path }}/installed/${{ matrix.config.arch }}-windows-static-md-release/tools/boost-build/b2.exe `
++            stage `
++            toolset=msvc `
++            --stagedir=.\ `
++            --with-headers
++
++      - name: Pack Boost SDK
++        if: steps.boost-cache.outputs.cache-matched-key == ''
++        run: |
++          # Preserve all header targets and build metadata; omit only top-level documentation.
++          tar.exe -caf "${{ runner.temp }}/boost-sdk.tar.gz" --exclude=./doc -C "$env:boost_path" .
++          if ($LASTEXITCODE -ne 0) { throw "Boost archive creation failed" }
++
++      - name: Save Boost archive
++        if: steps.boost-cache.outputs.cache-hit != 'true'
++        uses: actions/cache/save@v4
++        with:
++          path: ${{ runner.temp }}/boost-sdk.tar.gz
++          key: boost-sdk-archive-v3-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-tar-gz-headers
++
++      - name: Restore Qt SDK
++        id: qt-cache
++        uses: actions/cache@v4
++        with:
++          path: ${{ env.qt_cache_path }}
++          key: qt-sdk-v1-windows-6.10.3-msvc2022-64-base-svg-tools-imageformats
++
++      - name: Install Qt
++        if: steps.qt-cache.outputs.cache-hit != 'true'
++        uses: jurplel/install-qt-action@v4
++        with:
++          version: "6.10.3"
++          arch: ${{ matrix.config.qt_arch }}
++          archives: qtbase qtsvg qttools
++          modules: qtimageformats
++          cache: true
++
++      - name: Set Qt environment
++        run: |
++          $qt = [IO.Path]::GetFullPath("${{ github.workspace }}/../Qt/6.10.3/msvc2022_64")
++          if (!(Test-Path "$qt/bin/Qt6Core.dll") -or !(Test-Path "$qt/lib/cmake/Qt6/Qt6Config.cmake")) { throw "Qt SDK incomplete" }
++          "Qt_ROOT_DIR=$qt" >> $env:GITHUB_ENV
++          "QT_PLUGIN_PATH=$qt/plugins" >> $env:GITHUB_ENV
++          "QML2_IMPORT_PATH=$qt/qml" >> $env:GITHUB_ENV
++          "$qt/bin" >> $env:GITHUB_PATH
++
++      - name: Cache libtorrent
++        id: libtorrent-cache
++        uses: actions/cache/restore@v4
++        with:
++          path: |
++            ${{ env.libtorrent_path }}/install
++          key: libtorrent-v2-${{ matrix.libtorrent.version }}-boost-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.abi }}-deps-${{ steps.deps.outputs.id }}
++          restore-keys: |
++            libtorrent-v1-${{ matrix.libtorrent.version }}-boost-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
++
++      - name: Install libtorrent
++        if: steps.libtorrent-cache.outputs.cache-matched-key == ''
++        run: |
++          git clone `
++            --branch v${{ matrix.libtorrent.version }} `
++            --depth 1 `
++            --recurse-submodules `
++            https://github.com/arvidn/libtorrent.git `
++            ${{ env.libtorrent_path }}
++          cd ${{ env.libtorrent_path }}
++          $env:CFLAGS+=" /guard:cf"
++          $env:CXXFLAGS+=" /guard:cf"
++          $env:LDFLAGS+=" /GUARD:CF"
++          cmake `
++            -B build `
++            -G "Ninja" `
++            -DCMAKE_BUILD_TYPE=Release `
++            -DCMAKE_CXX_STANDARD=20 `
++            -DCMAKE_INSTALL_PREFIX="${{ env.libtorrent_path }}/install" `
++            -DCMAKE_TOOLCHAIN_FILE="${{ env.vcpkg_path }}/scripts/buildsystems/vcpkg.cmake" `
++            -DBOOST_ROOT="${{ env.boost_path }}/lib/cmake" `
++            -DBUILD_SHARED_LIBS=OFF `
++            -Ddeprecated-functions=OFF `
++            -Dstatic_runtime=OFF `
++            -DVCPKG_TARGET_TRIPLET=${{ matrix.config.arch }}-windows-static-md-release `
++            ${{ matrix.libtorrent.libt_build_flags }}
++          cmake --build build
++          cmake --install build
++
++      - name: Save libtorrent
++        if: steps.libtorrent-cache.outputs.cache-hit != 'true'
++        uses: actions/cache/save@v4
++        with:
++          path: ${{ env.libtorrent_path }}/install
++          key: libtorrent-v2-${{ matrix.libtorrent.version }}-boost-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.abi }}-deps-${{ steps.deps.outputs.id }}
++
++      - name: Setup sccache
++        uses: mozilla-actions/sccache-action@v0.0.9
++        with:
++          version: "v0.22.0"
++
++      - name: Build qBittorrent
++        env:
++          SCCACHE_GHA_ENABLED: "true"
++        run: |
++          $env:CXXFLAGS+="/DQT_FORCE_ASSERTS /WX"
++          $phase = [Diagnostics.Stopwatch]::StartNew()
++          cmake `
++            -B build `
++            -G "Ninja" `
++            -DCMAKE_BUILD_TYPE=Release `
++            -DCMAKE_TOOLCHAIN_FILE="${{ env.vcpkg_path }}/scripts/buildsystems/vcpkg.cmake" `
++            -DBOOST_ROOT="${{ env.boost_path }}/lib/cmake" `
++            -DLibtorrentRasterbar_DIR="${{ env.libtorrent_path }}/install/lib/cmake/LibtorrentRasterbar" `
++            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
++            -DMSVC_RUNTIME_DYNAMIC=ON `
++            -DTESTING=ON `
++            -DVCPKG_TARGET_TRIPLET=${{ matrix.config.arch }}-windows-static-md-release `
++            -DVERBOSE_CONFIGURE=ON
++          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
++          "Configure: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
++          $phase.Restart()
++          cmake --build build
++          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
++          "Build: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
++          $phase.Restart()
++          cmake --build build --target check
++          if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
++          "Tests: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
++          sccache --show-stats
++
++      - name: Upload executable
++        uses: actions/upload-artifact@v7
++        with:
++          archive: false
++          path: build/qbittorrent.exe
++
++      - name: Summarize completed CI stages
++        if: always()
++        env:
++          GH_TOKEN: ${{ github.token }}
++        run: |
++          try {
++            $jobs = gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs" | ConvertFrom-Json
++            if ($LASTEXITCODE -ne 0) { throw "Job timing API unavailable" }
++            $job = $jobs.jobs | Where-Object { $_.name -eq "Build (${{ matrix.libtorrent.version }}, ${{ matrix.config.arch }})" } | Select-Object -First 1
++            "### Completed stage timings" >> $env:GITHUB_STEP_SUMMARY
++            "| Stage | Seconds | Result |" >> $env:GITHUB_STEP_SUMMARY
++            "| --- | ---: | --- |" >> $env:GITHUB_STEP_SUMMARY
++            foreach ($step in $job.steps) {
++              if ($step.started_at -and $step.completed_at) {
++                $seconds = ([DateTimeOffset]$step.completed_at - [DateTimeOffset]$step.started_at).TotalSeconds
++                "| $($step.name) | $seconds | $($step.conclusion) |" >> $env:GITHUB_STEP_SUMMARY
++              }
++            }
++          } catch { Write-Warning $_ }
+diff --git a/.github/workflows/ci_windows_incremental.yaml b/.github/workflows/ci_windows_incremental.yaml
+new file mode 100644
+--- /dev/null
++++ b/.github/workflows/ci_windows_incremental.yaml
+@@ -0,0 +1,369 @@
++name: CI - Windows (Incremental Experiment)
++
++on:
++  workflow_dispatch:
++
++permissions: {}
++
++concurrency:
++  group: ${{ github.workflow }}-${{ github.ref }}
++  cancel-in-progress: true
++
++jobs:
++  ci:
++    name: Build (${{ matrix.libtorrent.version }}, ${{ matrix.config.arch }})
++    runs-on: ${{ matrix.config.os }}
++    permissions:
++      actions: write
++
++    strategy:
++      fail-fast: false
++      matrix:
++        libtorrent:
++          - version: "1.2.20"
++            boost_major_version: "1"
++            boost_minor_version: "86"
++            boost_patch_version: "0"
++            libt_build_flags: ""
++        config:
++        - os: windows-latest
++          arch: x64
++          qt_arch: win64_msvc2022_64
++
++    env:
++      boost_path: "${{ github.workspace }}/../boost"
++      libtorrent_path: "${{ github.workspace }}/../libtorrent"
++      vcpkg_path: "c:/vcpkg"
++
++    steps:
++      - name: Checkout repository
++        uses: actions/checkout@v7
++        with:
++          persist-credentials: false
++
++      - name: Setup devcmd
++        uses: TheMrMilchmann/setup-msvc-dev@v4
++        with:
++          arch: ${{ matrix.config.arch }}
++
++      - name: Install build tools
++        run: |
++          if ((Get-Command "ninja.exe" -ErrorAction SilentlyContinue) -eq $null)
++          {
++            choco install ninja
++          }
++          where.exe ninja
++          ninja --version
++
++      - name: Identify dependency toolchain
++        id: toolchain
++        run: |
++          $compiler = (Get-Item (Get-Command cl.exe).Source).VersionInfo.FileVersion
++          $vcpkg = git -C "${{ env.vcpkg_path }}" rev-parse HEAD
++          $sdk = $env:WindowsSDKVersion.TrimEnd('\')
++          "abi=$compiler-$sdk" >> $env:GITHUB_OUTPUT
++          "vcpkg=$vcpkg" >> $env:GITHUB_OUTPUT
++          "boost_path=$([IO.Path]::GetFullPath($env:boost_path))" >> $env:GITHUB_ENV
++          "libtorrent_path=$([IO.Path]::GetFullPath($env:libtorrent_path))" >> $env:GITHUB_ENV
++          "qt_cache_path=$([IO.Path]::GetFullPath("${{ github.workspace }}/../Qt"))" >> $env:GITHUB_ENV
++
++      - name: Cache vcpkg installed packages
++        uses: actions/cache@v4
++        with:
++          path: ${{ env.vcpkg_path }}/installed
++          key: vcpkg-installed-v1-x64-static-md-release-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
++
++      - name: Cache vcpkg binary packages
++        uses: actions/cache@v4
++        with:
++          path: ${{ runner.temp }}/vcpkg-binary-cache
++          key: vcpkg-binaries-v1-x64-static-md-release-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
++          restore-keys: |
++            vcpkg-binaries-v1-x64-static-md-release-
++
++      - name: Install dependencies with vcpkg
++        run: |
++          New-Item -ItemType Directory -Force -Path "${{ runner.temp }}/vcpkg-binary-cache" | Out-Null
++          # create our own triplet
++          New-Item `
++            -Force `
++            -ItemType File `
++            -Path "${{ env.vcpkg_path }}/triplets_overlay/${{ matrix.config.arch }}-windows-static-md-release.cmake"
++          # OpenSSL isn't compatible with `/guard:cf` flag so we omit it for now, see: https://github.com/openssl/openssl/issues/22554
++          Add-Content `
++            -Path "${{ env.vcpkg_path }}/triplets_overlay/${{ matrix.config.arch }}-windows-static-md-release.cmake" `
++            -Value @("set(VCPKG_TARGET_ARCHITECTURE ${{ matrix.config.arch }})",
++              "set(VCPKG_LIBRARY_LINKAGE static)",
++              "set(VCPKG_CRT_LINKAGE dynamic)",
++              "set(VCPKG_BUILD_TYPE release)")
++          # clear buildtrees after each package installation to reduce disk space requirements
++          $packages = `
++            "boost-build:${{ matrix.config.arch }}-windows-static-md-release",
++            "openssl:${{ matrix.config.arch }}-windows-static-md-release",
++            "zlib:${{ matrix.config.arch }}-windows-static-md-release"
++          ${{ env.vcpkg_path }}/vcpkg.exe install `
++            --binarysource="clear;files,${{ runner.temp }}/vcpkg-binary-cache,readwrite" `
++            --clean-after-build `
++            --overlay-triplets="${{ env.vcpkg_path }}/triplets_overlay" `
++            $packages
++
++      - name: Identify installed libtorrent dependencies
++        id: deps
++        run: |
++          $triplet = "${{ matrix.config.arch }}-windows-static-md-release"
++          $installed = & "${{ env.vcpkg_path }}/vcpkg.exe" list |
++            Where-Object { $_ -match "^(openssl|zlib):$triplet\s" } |
++            Sort-Object
++          if (@($installed).Count -ne 2) { throw "Expected openssl and zlib in the installed triplet" }
++          $text = [string]::Join("`n", $installed)
++          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text))).ToLowerInvariant().Substring(0, 20)
++          "vcpkg-packages=$text" >> $env:GITHUB_STEP_SUMMARY
++          "id=$hash" >> $env:GITHUB_OUTPUT
++
++      - name: Cache Boost archive
++        id: boost-cache
++        uses: actions/cache/restore@v4
++        with:
++          path: ${{ runner.temp }}/boost-sdk.tar.gz
++          # Boost is archived as headers only; compiler, SDK and vcpkg revisions do not affect this payload.
++          key: boost-sdk-archive-v3-1.86.0-x64-tar-gz-headers
++          restore-keys: |
++            boost-sdk-archive-v2-1.86.0-x64-
++
++      - name: Restore Boost archive
++        if: steps.boost-cache.outputs.cache-matched-key != ''
++        run: |
++          New-Item -ItemType Directory -Force -Path "$env:boost_path" | Out-Null
++          tar.exe -xf "${{ runner.temp }}/boost-sdk.tar.gz" -C "$env:boost_path"
++          if ($LASTEXITCODE -ne 0) { throw "Boost archive extraction failed" }
++
++      - name: Install boost
++        if: steps.boost-cache.outputs.cache-matched-key == ''
++        run: |
++          $boost_url="https://archives.boost.io/release/${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}/source/boost_${{ matrix.libtorrent.boost_major_version }}_${{ matrix.libtorrent.boost_minor_version }}_${{ matrix.libtorrent.boost_patch_version }}.tar.gz"
++          $boost_url2="https://sourceforge.net/projects/boost/files/boost/${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}/boost_${{ matrix.libtorrent.boost_major_version }}_${{ matrix.libtorrent.boost_minor_version }}_${{ matrix.libtorrent.boost_patch_version }}.tar.gz"
++          curl -L -o "${{ runner.temp }}/boost.tar.gz" "$boost_url"
++          tar -xf "${{ runner.temp }}/boost.tar.gz" -C "${{ github.workspace }}/.."
++          if ($LastExitCode -ne 0)
++          {
++            curl -L -o "${{ runner.temp }}/boost.tar.gz" "$boost_url2"
++            tar -xf "${{ runner.temp }}/boost.tar.gz" -C "${{ github.workspace }}/.."
++          }
++          move "${{ github.workspace }}/../boost_*" "${{ env.boost_path }}"
++          cd "${{ env.boost_path }}"
++          #.\bootstrap.bat
++          ${{ env.vcpkg_path }}/installed/${{ matrix.config.arch }}-windows-static-md-release/tools/boost-build/b2.exe `
++            stage `
++            toolset=msvc `
++            --stagedir=.\ `
++            --with-headers
++
++      - name: Pack Boost SDK
++        if: steps.boost-cache.outputs.cache-matched-key == ''
++        run: |
++          # Preserve all header targets and build metadata; omit only top-level documentation.
++          tar.exe -caf "${{ runner.temp }}/boost-sdk.tar.gz" --exclude=./doc -C "$env:boost_path" .
++          if ($LASTEXITCODE -ne 0) { throw "Boost archive creation failed" }
++
++      - name: Save Boost archive
++        if: steps.boost-cache.outputs.cache-hit != 'true'
++        uses: actions/cache/save@v4
++        with:
++          path: ${{ runner.temp }}/boost-sdk.tar.gz
++          key: boost-sdk-archive-v3-1.86.0-x64-tar-gz-headers
++
++      - name: Restore Qt SDK
++        id: qt-cache
++        uses: actions/cache@v4
++        with:
++          path: ${{ env.qt_cache_path }}
++          key: qt-sdk-v1-windows-6.10.3-msvc2022-64-base-svg-tools-imageformats
++
++      - name: Install Qt
++        if: steps.qt-cache.outputs.cache-hit != 'true'
++        uses: jurplel/install-qt-action@v4
++        with:
++          version: "6.10.3"
++          arch: ${{ matrix.config.qt_arch }}
++          archives: qtbase qtsvg qttools
++          modules: qtimageformats
++          cache: true
++
++      - name: Set Qt environment
++        run: |
++          $qt = [IO.Path]::GetFullPath("${{ github.workspace }}/../Qt/6.10.3/msvc2022_64")
++          if (!(Test-Path "$qt/bin/Qt6Core.dll") -or !(Test-Path "$qt/lib/cmake/Qt6/Qt6Config.cmake")) { throw "Qt SDK incomplete" }
++          "Qt_ROOT_DIR=$qt" >> $env:GITHUB_ENV
++          "QT_PLUGIN_PATH=$qt/plugins" >> $env:GITHUB_ENV
++          "QML2_IMPORT_PATH=$qt/qml" >> $env:GITHUB_ENV
++          "$qt/bin" >> $env:GITHUB_PATH
++
++      - name: Cache libtorrent
++        id: libtorrent-cache
++        uses: actions/cache/restore@v4
++        with:
++          path: |
++            ${{ env.libtorrent_path }}/install
++          key: libtorrent-v2-${{ matrix.libtorrent.version }}-boost-1.86.0-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.abi }}-deps-${{ steps.deps.outputs.id }}
++          restore-keys: |
++            libtorrent-v1-${{ matrix.libtorrent.version }}-boost-1.86.0-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
++
++      - name: Install libtorrent
++        if: steps.libtorrent-cache.outputs.cache-matched-key == ''
++        run: |
++          git clone `
++            --branch v${{ matrix.libtorrent.version }} `
++            --depth 1 `
++            --recurse-submodules `
++            https://github.com/arvidn/libtorrent.git `
++            ${{ env.libtorrent_path }}
++          cd ${{ env.libtorrent_path }}
++          $env:CFLAGS+=" /guard:cf"
++          $env:CXXFLAGS+=" /guard:cf"
++          $env:LDFLAGS+=" /GUARD:CF"
++          cmake `
++            -B build `
++            -G "Ninja" `
++            -DCMAKE_BUILD_TYPE=Release `
++            -DCMAKE_CXX_STANDARD=20 `
++            -DCMAKE_INSTALL_PREFIX="${{ env.libtorrent_path }}/install" `
++            -DCMAKE_TOOLCHAIN_FILE="${{ env.vcpkg_path }}/scripts/buildsystems/vcpkg.cmake" `
++            -DBOOST_ROOT="${{ env.boost_path }}/lib/cmake" `
++            -DBUILD_SHARED_LIBS=OFF `
++            -Ddeprecated-functions=OFF `
++            -Dstatic_runtime=OFF `
++            -DVCPKG_TARGET_TRIPLET=${{ matrix.config.arch }}-windows-static-md-release `
++            ${{ matrix.libtorrent.libt_build_flags }}
++          cmake --build build
++          cmake --install build
++
++      - name: Save libtorrent
++        if: steps.libtorrent-cache.outputs.cache-hit != 'true'
++        uses: actions/cache/save@v4
++        with:
++          path: ${{ env.libtorrent_path }}/install
++          key: libtorrent-v2-${{ matrix.libtorrent.version }}-boost-1.86.0-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.abi }}-deps-${{ steps.deps.outputs.id }}
++
++      - name: Setup sccache
++        uses: mozilla-actions/sccache-action@v0.0.9
++        with:
++          version: "v0.22.0"
++
++      - name: Restore experimental build
++        id: incremental-cache
++        uses: actions/cache/restore@v4
++        with:
++          path: build
++          key: incremental-v3-msvc-${{ steps.toolchain.outputs.abi }}-boost-1.86.0-qt-6.10.3-deps-${{ steps.deps.outputs.id }}-${{ github.sha }}
++          restore-keys: |
++            incremental-v3-msvc-${{ steps.toolchain.outputs.abi }}-boost-1.86.0-qt-6.10.3-deps-${{ steps.deps.outputs.id }}-
++
++      - name: Restore unchanged input timestamps
++        run: |
++          $manifest = "build/source-timestamps.json"
++          if (Test-Path $manifest) {
++            $old = Get-Content $manifest -Raw | ConvertFrom-Json -AsHashtable
++            $count = 0
++            foreach ($p in $old.Keys) {
++              if ((Test-Path -LiteralPath $p -PathType Leaf) -and ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash -eq $old[$p].hash)) {
++                (Get-Item -LiteralPath $p).LastWriteTimeUtc = [DateTime]::Parse($old[$p].time).ToUniversalTime()
++                $count++
++              }
++            }
++            "Restored unchanged input timestamps: $count" >> $env:GITHUB_STEP_SUMMARY
++          }
++
++      - name: Build qBittorrent
++        env:
++          SCCACHE_GHA_ENABLED: "true"
++        run: |
++          $env:CXXFLAGS+="/DQT_FORCE_ASSERTS /WX"
++          $phase = [Diagnostics.Stopwatch]::StartNew()
++          cmake `
++            -B build `
++            -G "Ninja" `
++            -DCMAKE_BUILD_TYPE=Release `
++            -DCMAKE_TOOLCHAIN_FILE="${{ env.vcpkg_path }}/scripts/buildsystems/vcpkg.cmake" `
++            -DBOOST_ROOT="${{ env.boost_path }}/lib/cmake" `
++            -DLibtorrentRasterbar_DIR="${{ env.libtorrent_path }}/install/lib/cmake/LibtorrentRasterbar" `
++            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
++            -DMSVC_RUNTIME_DYNAMIC=ON `
++            -DTESTING=ON `
++            -DVCPKG_TARGET_TRIPLET=${{ matrix.config.arch }}-windows-static-md-release `
++            -DVERBOSE_CONFIGURE=ON
++          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
++          "Configure: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
++          $phase.Restart()
++          cmake --build build -- -d explain
++          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
++          "Build: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
++          $phase.Restart()
++          cmake --build build --target check
++          if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
++          "Tests: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
++          sccache --show-stats
++
++      - name: Record input timestamps and trim transient files
++        run: |
++          $manifest = @{}
++          $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
++          foreach ($p in (git ls-files)) {
++            if (Test-Path -LiteralPath $p -PathType Leaf) { [void]$paths.Add((Get-Item -LiteralPath $p).FullName) }
++          }
++          # Ninja records the actual compiler header dependencies, avoiding a full SDK scan.
++          foreach ($line in (ninja -C build -t deps)) {
++            if ($line -match '^    (.+)$') {
++              $p = $Matches[1].Trim()
++              if (![IO.Path]::IsPathRooted($p)) { $p = Join-Path (Join-Path $PWD build) $p }
++              if (Test-Path -LiteralPath $p -PathType Leaf) {
++                $full = (Get-Item -LiteralPath $p).FullName
++                # Do not modify generated build files or system toolchain files.
++                foreach ($root in @($env:boost_path, $env:qt_cache_path, "$env:libtorrent_path/install", "$env:vcpkg_path/installed")) {
++                  $prefix = [IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
++                  if ($full.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { [void]$paths.Add($full); break }
++                }
++              }
++            }
++          }
++          foreach ($p in $paths) {
++            $manifest[$p] = @{ hash = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash; time = (Get-Item -LiteralPath $p).LastWriteTimeUtc.ToString("o") }
++          }
++          $manifest | ConvertTo-Json -Depth 4 -Compress | Set-Content build/source-timestamps.json
++          foreach ($p in @("build/Testing/Temporary", "build/CMakeFiles/CMakeScratch")) {
++            if (Test-Path $p) { Remove-Item -LiteralPath $p -Recurse -Force }
++          }
++          $bytes = (Get-ChildItem build -File -Recurse -Force | Measure-Object Length -Sum).Sum
++          "Build cache uncompressed: $([Math]::Round($bytes / 1MB, 2)) MiB; inputs: $($paths.Count)" >> $env:GITHUB_STEP_SUMMARY
++
++      - name: Save experimental build
++        if: steps.incremental-cache.outputs.cache-matched-key == ''
++        uses: actions/cache/save@v4
++        with:
++          path: build
++          key: incremental-v3-msvc-${{ steps.toolchain.outputs.abi }}-boost-1.86.0-qt-6.10.3-deps-${{ steps.deps.outputs.id }}-${{ github.sha }}
++
++      - name: Upload executable
++        uses: actions/upload-artifact@v7
++        with:
++          archive: false
++          path: build/qbittorrent.exe
++
++      - name: Summarize completed CI stages
++        if: always()
++        env:
++          GH_TOKEN: ${{ github.token }}
++        run: |
++          try {
++            $jobs = gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs" | ConvertFrom-Json
++            if ($LASTEXITCODE -ne 0) { throw "Job timing API unavailable" }
++            $job = $jobs.jobs | Where-Object { $_.name -eq "Build (${{ matrix.libtorrent.version }}, ${{ matrix.config.arch }})" } | Select-Object -First 1
++            "### Completed stage timings" >> $env:GITHUB_STEP_SUMMARY
++            "| Stage | Seconds | Result |" >> $env:GITHUB_STEP_SUMMARY
++            "| --- | ---: | --- |" >> $env:GITHUB_STEP_SUMMARY
++            foreach ($step in $job.steps) {
++              if ($step.started_at -and $step.completed_at) {
++                $seconds = ([DateTimeOffset]$step.completed_at - [DateTimeOffset]$step.started_at).TotalSeconds
++                "| $($step.name) | $seconds | $($step.conclusion) |" >> $env:GITHUB_STEP_SUMMARY
++              }
++            }
++          } catch { Write-Warning $_ }
+diff --git a/.github/workflows/ci_windows_libtorrent2_exe.yaml b/.github/workflows/ci_windows_libtorrent2_exe.yaml
+new file mode 100644
+--- /dev/null
++++ b/.github/workflows/ci_windows_libtorrent2_exe.yaml
+@@ -0,0 +1,305 @@
++name: CI - Windows (libtorrent 2.1.x EXE)
++
++on:
++  workflow_dispatch:
++
++permissions: {}
++
++concurrency:
++  group: ${{ github.workflow }}-${{ github.ref }}
++  cancel-in-progress: true
++
++jobs:
++  ci:
++    name: Build (${{ matrix.libtorrent.version }}, ${{ matrix.config.arch }})
++    runs-on: ${{ matrix.config.os }}
++    permissions:
++      actions: write
++
++    strategy:
++      fail-fast: false
++      matrix:
++        libtorrent:
++          - version: "2.1.2"
++            boost_major_version: "1"
++            boost_minor_version: "91"
++            boost_patch_version: "0"
++            libt_build_flags: ""
++        config:
++        - os: windows-latest
++          arch: x64
++          qt_arch: win64_msvc2022_64
++
++    env:
++      boost_path: "${{ github.workspace }}/../boost"
++      libtorrent_path: "${{ github.workspace }}/../libtorrent"
++      vcpkg_path: "c:/vcpkg"
++
++    steps:
++      - name: Checkout repository
++        uses: actions/checkout@v7
++        with:
++          persist-credentials: false
++
++      - name: Setup devcmd
++        uses: TheMrMilchmann/setup-msvc-dev@v4
++        with:
++          arch: ${{ matrix.config.arch }}
++
++      - name: Install build tools
++        run: |
++          if ((Get-Command "ninja.exe" -ErrorAction SilentlyContinue) -eq $null)
++          {
++            choco install ninja
++          }
++          where.exe ninja
++          ninja --version
++
++      - name: Identify dependency toolchain
++        id: toolchain
++        run: |
++          $compiler = (Get-Item (Get-Command cl.exe).Source).VersionInfo.FileVersion
++          $vcpkg = git -C "${{ env.vcpkg_path }}" rev-parse HEAD
++          $sdk = $env:WindowsSDKVersion.TrimEnd('\')
++          "abi=$compiler-$sdk" >> $env:GITHUB_OUTPUT
++          "vcpkg=$vcpkg" >> $env:GITHUB_OUTPUT
++          "boost_path=$([IO.Path]::GetFullPath($env:boost_path))" >> $env:GITHUB_ENV
++          "libtorrent_path=$([IO.Path]::GetFullPath($env:libtorrent_path))" >> $env:GITHUB_ENV
++          "qt_cache_path=$([IO.Path]::GetFullPath("${{ github.workspace }}/../Qt"))" >> $env:GITHUB_ENV
++
++      - name: Cache vcpkg installed packages
++        uses: actions/cache@v4
++        with:
++          path: ${{ env.vcpkg_path }}/installed
++          key: vcpkg-installed-v1-x64-static-md-release-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
++
++      - name: Cache vcpkg binary packages
++        uses: actions/cache@v4
++        with:
++          path: ${{ runner.temp }}/vcpkg-binary-cache
++          key: vcpkg-binaries-v1-x64-static-md-release-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
++          restore-keys: |
++            vcpkg-binaries-v1-x64-static-md-release-
++
++      - name: Install dependencies with vcpkg
++        run: |
++          New-Item -ItemType Directory -Force -Path "${{ runner.temp }}/vcpkg-binary-cache" | Out-Null
++          # create our own triplet
++          New-Item `
++            -Force `
++            -ItemType File `
++            -Path "${{ env.vcpkg_path }}/triplets_overlay/${{ matrix.config.arch }}-windows-static-md-release.cmake"
++          # OpenSSL isn't compatible with `/guard:cf` flag so we omit it for now, see: https://github.com/openssl/openssl/issues/22554
++          Add-Content `
++            -Path "${{ env.vcpkg_path }}/triplets_overlay/${{ matrix.config.arch }}-windows-static-md-release.cmake" `
++            -Value @("set(VCPKG_TARGET_ARCHITECTURE ${{ matrix.config.arch }})",
++              "set(VCPKG_LIBRARY_LINKAGE static)",
++              "set(VCPKG_CRT_LINKAGE dynamic)",
++              "set(VCPKG_BUILD_TYPE release)")
++          # clear buildtrees after each package installation to reduce disk space requirements
++          $packages = `
++            "boost-build:${{ matrix.config.arch }}-windows-static-md-release",
++            "openssl:${{ matrix.config.arch }}-windows-static-md-release",
++            "zlib:${{ matrix.config.arch }}-windows-static-md-release"
++          ${{ env.vcpkg_path }}/vcpkg.exe install `
++            --binarysource="clear;files,${{ runner.temp }}/vcpkg-binary-cache,readwrite" `
++            --clean-after-build `
++            --overlay-triplets="${{ env.vcpkg_path }}/triplets_overlay" `
++            $packages
++
++      - name: Identify installed libtorrent dependencies
++        id: deps
++        run: |
++          $triplet = "${{ matrix.config.arch }}-windows-static-md-release"
++          $installed = & "${{ env.vcpkg_path }}/vcpkg.exe" list |
++            Where-Object { $_ -match "^(openssl|zlib):$triplet\s" } |
++            Sort-Object
++          if (@($installed).Count -ne 2) { throw "Expected openssl and zlib in the installed triplet" }
++          $text = [string]::Join("`n", $installed)
++          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text))).ToLowerInvariant().Substring(0, 20)
++          "vcpkg-packages=$text" >> $env:GITHUB_STEP_SUMMARY
++          "id=$hash" >> $env:GITHUB_OUTPUT
++
++      - name: Cache Boost archive
++        id: boost-cache
++        uses: actions/cache/restore@v4
++        with:
++          path: ${{ runner.temp }}/boost-sdk.tar.gz
++          key: boost-sdk-archive-v3-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-tar-gz-headers
++          restore-keys: |
++            boost-sdk-archive-v2-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-
++
++      - name: Restore Boost archive
++        if: steps.boost-cache.outputs.cache-matched-key != ''
++        run: |
++          New-Item -ItemType Directory -Force -Path "$env:boost_path" | Out-Null
++          tar.exe -xf "${{ runner.temp }}/boost-sdk.tar.gz" -C "$env:boost_path"
++          if ($LASTEXITCODE -ne 0) { throw "Boost archive extraction failed" }
++
++      - name: Install boost
++        if: steps.boost-cache.outputs.cache-matched-key == ''
++        run: |
++          $boost_url="https://archives.boost.io/release/${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}/source/boost_${{ matrix.libtorrent.boost_major_version }}_${{ matrix.libtorrent.boost_minor_version }}_${{ matrix.libtorrent.boost_patch_version }}.tar.gz"
++          $boost_url2="https://sourceforge.net/projects/boost/files/boost/${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}/boost_${{ matrix.libtorrent.boost_major_version }}_${{ matrix.libtorrent.boost_minor_version }}_${{ matrix.libtorrent.boost_patch_version }}.tar.gz"
++          curl -L -o "${{ runner.temp }}/boost.tar.gz" "$boost_url"
++          tar -xf "${{ runner.temp }}/boost.tar.gz" -C "${{ github.workspace }}/.."
++          if ($LastExitCode -ne 0)
++          {
++            curl -L -o "${{ runner.temp }}/boost.tar.gz" "$boost_url2"
++            tar -xf "${{ runner.temp }}/boost.tar.gz" -C "${{ github.workspace }}/.."
++          }
++          move "${{ github.workspace }}/../boost_*" "${{ env.boost_path }}"
++          cd "${{ env.boost_path }}"
++          #.\bootstrap.bat
++          ${{ env.vcpkg_path }}/installed/${{ matrix.config.arch }}-windows-static-md-release/tools/boost-build/b2.exe `
++            stage `
++            toolset=msvc `
++            --stagedir=.\ `
++            --with-headers
++
++      - name: Pack Boost SDK
++        if: steps.boost-cache.outputs.cache-matched-key == ''
++        run: |
++          # Preserve all header targets and build metadata; omit only top-level documentation.
++          tar.exe -caf "${{ runner.temp }}/boost-sdk.tar.gz" --exclude=./doc -C "$env:boost_path" .
++          if ($LASTEXITCODE -ne 0) { throw "Boost archive creation failed" }
++
++      - name: Save Boost archive
++        if: steps.boost-cache.outputs.cache-hit != 'true'
++        uses: actions/cache/save@v4
++        with:
++          path: ${{ runner.temp }}/boost-sdk.tar.gz
++          key: boost-sdk-archive-v3-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-tar-gz-headers
++
++      - name: Restore Qt SDK
++        id: qt-cache
++        uses: actions/cache@v4
++        with:
++          path: ${{ env.qt_cache_path }}
++          key: qt-sdk-v1-windows-6.10.3-msvc2022-64-base-svg-tools-imageformats
++
++      - name: Install Qt
++        if: steps.qt-cache.outputs.cache-hit != 'true'
++        uses: jurplel/install-qt-action@v4
++        with:
++          version: "6.10.3"
++          arch: ${{ matrix.config.qt_arch }}
++          archives: qtbase qtsvg qttools
++          modules: qtimageformats
++          cache: true
++
++      - name: Set Qt environment
++        run: |
++          $qt = [IO.Path]::GetFullPath("${{ github.workspace }}/../Qt/6.10.3/msvc2022_64")
++          if (!(Test-Path "$qt/bin/Qt6Core.dll") -or !(Test-Path "$qt/lib/cmake/Qt6/Qt6Config.cmake")) { throw "Qt SDK incomplete" }
++          "Qt_ROOT_DIR=$qt" >> $env:GITHUB_ENV
++          "QT_PLUGIN_PATH=$qt/plugins" >> $env:GITHUB_ENV
++          "QML2_IMPORT_PATH=$qt/qml" >> $env:GITHUB_ENV
++          "$qt/bin" >> $env:GITHUB_PATH
++
++      - name: Cache libtorrent
++        id: libtorrent-cache
++        uses: actions/cache/restore@v4
++        with:
++          path: |
++            ${{ env.libtorrent_path }}/install
++          key: libtorrent-v2-${{ matrix.libtorrent.version }}-boost-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.abi }}-deps-${{ steps.deps.outputs.id }}
++          restore-keys: |
++            libtorrent-v1-${{ matrix.libtorrent.version }}-boost-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.abi }}-${{ steps.toolchain.outputs.vcpkg }}
++
++      - name: Install libtorrent
++        if: steps.libtorrent-cache.outputs.cache-matched-key == ''
++        run: |
++          git clone `
++            --branch v${{ matrix.libtorrent.version }} `
++            --depth 1 `
++            --recurse-submodules `
++            https://github.com/arvidn/libtorrent.git `
++            ${{ env.libtorrent_path }}
++          cd ${{ env.libtorrent_path }}
++          $env:CFLAGS+=" /guard:cf"
++          $env:CXXFLAGS+=" /guard:cf"
++          $env:LDFLAGS+=" /GUARD:CF"
++          cmake `
++            -B build `
++            -G "Ninja" `
++            -DCMAKE_BUILD_TYPE=Release `
++            -DCMAKE_CXX_STANDARD=20 `
++            -DCMAKE_INSTALL_PREFIX="${{ env.libtorrent_path }}/install" `
++            -DCMAKE_TOOLCHAIN_FILE="${{ env.vcpkg_path }}/scripts/buildsystems/vcpkg.cmake" `
++            -DBOOST_ROOT="${{ env.boost_path }}/lib/cmake" `
++            -DBUILD_SHARED_LIBS=OFF `
++            -Ddeprecated-functions=OFF `
++            -Dstatic_runtime=OFF `
++            -DVCPKG_TARGET_TRIPLET=${{ matrix.config.arch }}-windows-static-md-release `
++            ${{ matrix.libtorrent.libt_build_flags }}
++          cmake --build build
++          cmake --install build
++
++      - name: Save libtorrent
++        if: steps.libtorrent-cache.outputs.cache-hit != 'true'
++        uses: actions/cache/save@v4
++        with:
++          path: ${{ env.libtorrent_path }}/install
++          key: libtorrent-v2-${{ matrix.libtorrent.version }}-boost-${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}-x64-release-cxx20-static-md-cf-${{ steps.toolchain.outputs.abi }}-deps-${{ steps.deps.outputs.id }}
++
++      - name: Setup sccache
++        uses: mozilla-actions/sccache-action@v0.0.9
++        with:
++          version: "v0.22.0"
++
++      - name: Build qBittorrent
++        env:
++          SCCACHE_GHA_ENABLED: "true"
++        run: |
++          $env:CXXFLAGS+="/DQT_FORCE_ASSERTS /WX"
++          $phase = [Diagnostics.Stopwatch]::StartNew()
++          cmake `
++            -B build `
++            -G "Ninja" `
++            -DCMAKE_BUILD_TYPE=Release `
++            -DCMAKE_TOOLCHAIN_FILE="${{ env.vcpkg_path }}/scripts/buildsystems/vcpkg.cmake" `
++            -DBOOST_ROOT="${{ env.boost_path }}/lib/cmake" `
++            -DLibtorrentRasterbar_DIR="${{ env.libtorrent_path }}/install/lib/cmake/LibtorrentRasterbar" `
++            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
++            -DMSVC_RUNTIME_DYNAMIC=ON `
++            -DTESTING=ON `
++            -DVCPKG_TARGET_TRIPLET=${{ matrix.config.arch }}-windows-static-md-release `
++            -DVERBOSE_CONFIGURE=ON
++          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
++          "Configure: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
++          $phase.Restart()
++          cmake --build build
++          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
++          "Build: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
++          $phase.Restart()
++          cmake --build build --target check
++          if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
++          "Tests: $($phase.Elapsed.TotalSeconds.ToString('F2')) s" >> $env:GITHUB_STEP_SUMMARY
++          sccache --show-stats
++
++      - name: Upload executable
++        uses: actions/upload-artifact@v7
++        with:
++          archive: false
++          path: build/qbittorrent.exe
++
++      - name: Summarize completed CI stages
++        if: always()
++        env:
++          GH_TOKEN: ${{ github.token }}
++        run: |
++          try {
++            $jobs = gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs" | ConvertFrom-Json
++            if ($LASTEXITCODE -ne 0) { throw "Job timing API unavailable" }
++            $job = $jobs.jobs | Where-Object { $_.name -eq "Build (${{ matrix.libtorrent.version }}, ${{ matrix.config.arch }})" } | Select-Object -First 1
++            "### Completed stage timings" >> $env:GITHUB_STEP_SUMMARY
++            "| Stage | Seconds | Result |" >> $env:GITHUB_STEP_SUMMARY
++            "| --- | ---: | --- |" >> $env:GITHUB_STEP_SUMMARY
++            foreach ($step in $job.steps) {
++              if ($step.started_at -and $step.completed_at) {
++                $seconds = ([DateTimeOffset]$step.completed_at - [DateTimeOffset]$step.started_at).TotalSeconds
++                "| $($step.name) | $seconds | $($step.conclusion) |" >> $env:GITHUB_STEP_SUMMARY
++              }
++            }
++          } catch { Write-Warning $_ }
+diff --git a/.github/workflows/coverity-scan.yaml b/.github/workflows/coverity-scan.yaml
+--- a/.github/workflows/coverity-scan.yaml
++++ b/.github/workflows/coverity-scan.yaml
+@@ -1,8 +1,6 @@
+ name: Coverity Scan
+ 
+ on:
+-  schedule:
+-    - cron: '0 0 1 * *' # Monthly (1st day of month at midnight)
+   workflow_dispatch: # Mainly for testing. Don't forget the Coverity usage limits.
+ 
+ permissions: {}
+diff --git a/.github/workflows/stale_bot.yaml b/.github/workflows/stale_bot.yaml
+--- a/.github/workflows/stale_bot.yaml
++++ b/.github/workflows/stale_bot.yaml
+@@ -1,8 +1,7 @@
+ name: Stale bot
+ 
+ on:
+-  schedule:
+-    - cron: '0 0 * * *'
++  workflow_dispatch:
+ 
+ permissions: {}
+ 
