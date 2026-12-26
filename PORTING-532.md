@@ -17,3 +17,6 @@ All 08 and 09 patch hunks matched the official 5.3.2 source verbatim when ported
 
 ## EE integration
 Applied the original EE source delta from f3cfbcc to 4521235, preserving the official 5.3.2 changes and custom modules 08/09. Kept 5.3.2 version macros and installer version, and did not import the four upstream release automation files. EE updater feed is inherited from the original EE source and needs review before public release. Build/test pending.
+
+## Module 10 integration
+Windows x64 full ZIP, incremental experiment and libtorrent 2.1.2 EXE workflows restored from dev as manual-only. EXE 1.2.20 remains the sole automatic build. All four snapshots are retained in patches/custom/10-ci-optimization. Old Linux module verification is deferred until patches are regenerated for 5.3.2.
