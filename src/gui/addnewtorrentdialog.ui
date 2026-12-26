@@ -519,6 +519,38 @@
               </widget>
              </item>
              <item>
+              <widget class="QCheckBox" name="smartSelectionCheckBox">
+               <property name="text">
+                <string>Smart File Selection</string>
+               </property>
+               <property name="toolTip">
+                <string>Automatically select large files in new tasks. Changes apply to the next file list initialization.</string>
+               </property>
+               <property name="checked">
+                <bool>true</bool>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QSpinBox" name="smartSelectionRatio">
+               <property name="toolTip">
+                <string>Minimum percentage of the largest eligible file size</string>
+               </property>
+               <property name="suffix">
+                <string>%</string>
+               </property>
+               <property name="minimum">
+                <number>1</number>
+               </property>
+               <property name="maximum">
+                <number>100</number>
+               </property>
+               <property name="value">
+                <number>65</number>
+               </property>
+              </widget>
+             </item>
+             <item>
               <spacer name="horizontalSpacer_6">
                <property name="orientation">
                 <enum>Qt::Orientation::Horizontal</enum>
