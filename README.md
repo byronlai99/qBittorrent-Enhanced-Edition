@@ -1,4 +1,16 @@
-# qBittorrent - A BitTorrent client in Qt
+# qBittorrent Enhanced X
+
+## Downloads
+
+Windows x64 builds: [Latest EXE upgrade](https://github.com/byronlai99/qBittorrent-Enhanced-Edition/releases/latest) | [All releases](https://github.com/byronlai99/qBittorrent-Enhanced-Edition/releases)
+
+For an existing Enhanced X 5.3.2 installation, extract the EXE-only upgrade and replace `qbittorrent.exe` using the matching libtorrent variant. For the full package, see [5.3.2](https://github.com/byronlai99/qBittorrent-Enhanced-Edition/releases/tag/532).
+
+See the [enhancement module index](patches/README.md) for custom features.
+
+## Upstream qBittorrent documentation
+
+### qBittorrent - A BitTorrent client in Qt
 
 [![GitHub Actions CI Status](https://github.com/qbittorrent/qBittorrent/actions/workflows/ci_ubuntu.yaml/badge.svg)](https://github.com/qbittorrent/qBittorrent/actions)
 [![Coverity Status](https://scan.coverity.com/projects/5494/badge.svg)](https://scan.coverity.com/projects/5494)
