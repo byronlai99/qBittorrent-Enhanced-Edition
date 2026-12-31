@@ -155,6 +155,9 @@ QVariant TransferListModel::headerData(const int section, const Qt::Orientation 
 {
     if (orientation == Qt::Horizontal)
     {
+        if (role == Qt::InitialSortOrderRole)
+            return Qt::DescendingOrder;
+
         if (role == Qt::DisplayRole)
         {
             switch (section)

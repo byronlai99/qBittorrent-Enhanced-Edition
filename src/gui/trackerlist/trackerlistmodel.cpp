@@ -492,6 +492,8 @@ QVariant TrackerListModel::headerData(const int section, const Qt::Orientation o
 
     switch (role)
     {
+    case Qt::InitialSortOrderRole:
+        return Qt::DescendingOrder;
     case Qt::DisplayRole:
         switch (section)
         {

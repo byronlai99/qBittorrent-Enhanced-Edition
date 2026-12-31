@@ -1,0 +1,38 @@
+diff --git a/src/gui/properties/peerlistwidget.cpp b/src/gui/properties/peerlistwidget.cpp
+--- a/src/gui/properties/peerlistwidget.cpp
++++ b/src/gui/properties/peerlistwidget.cpp
+@@ -137,6 +137,9 @@ PeerListWidget::PeerListWidget(PropertiesWidget *parent)
+     m_listModel->setHeaderData(PeerListColumns::RELEVANCE, Qt::Horizontal, QVariant(Qt::AlignRight | Qt::AlignVCenter), Qt::TextAlignmentRole);
+     m_listModel->setHeaderData(PeerListColumns::CONTRIBUTION, Qt::Horizontal, QVariant(Qt::AlignRight | Qt::AlignVCenter), Qt::TextAlignmentRole);
+     m_listModel->setHeaderData(PeerListColumns::SHADOWBANNED, Qt::Horizontal, QVariant(Qt::AlignRight | Qt::AlignVCenter), Qt::TextAlignmentRole);
++    for (int column = 0; column < m_listModel->columnCount(); ++column)
++        m_listModel->setHeaderData(column, Qt::Horizontal, Qt::DescendingOrder, Qt::InitialSortOrderRole);
++
+     // Proxy model to support sorting without actually altering the underlying model
+     m_proxyModel = new PeerListSortModel(this);
+     m_proxyModel->setDynamicSortFilter(true);
+diff --git a/src/gui/trackerlist/trackerlistmodel.cpp b/src/gui/trackerlist/trackerlistmodel.cpp
+--- a/src/gui/trackerlist/trackerlistmodel.cpp
++++ b/src/gui/trackerlist/trackerlistmodel.cpp
+@@ -492,6 +492,8 @@ QVariant TrackerListModel::headerData(const int section, const Qt::Orientation o
+ 
+     switch (role)
+     {
++    case Qt::InitialSortOrderRole:
++        return Qt::DescendingOrder;
+     case Qt::DisplayRole:
+         switch (section)
+         {
+diff --git a/src/gui/transferlistmodel.cpp b/src/gui/transferlistmodel.cpp
+--- a/src/gui/transferlistmodel.cpp
++++ b/src/gui/transferlistmodel.cpp
+@@ -155,6 +155,9 @@ QVariant TransferListModel::headerData(const int section, const Qt::Orientation
+ {
+     if (orientation == Qt::Horizontal)
+     {
++        if (role == Qt::InitialSortOrderRole)
++            return Qt::DescendingOrder;
++
+         if (role == Qt::DisplayRole)
+         {
+             switch (section)
