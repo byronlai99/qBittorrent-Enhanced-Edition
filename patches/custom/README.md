@@ -31,3 +31,9 @@ The manual `verify-smart-file-selection.yml` workflow verifies module 08's selec
 ## Module 10: CI optimization
 
 See [CI workflow templates](10-ci-optimization/README.md). Full workflow snapshots are portable independently of C++ patches; optional verification requires modules 08/09. Fixed malformed incremental YAML caused by regex replacement expansion; runtime validation remains pending. Keep snapshots synchronized when changing workflows.
+
+## Module 12: Descending-first sorting
+
+[Patch](../5.3.2/12-descending-first-sorting.patch) sets `Qt::InitialSortOrderRole` to `Qt::DescendingOrder` for every column in Torrents, Peers and Trackers. Switching columns starts descending; clicking the same column toggles the order. Existing comparison algorithms and saved sort state are unchanged. Only three GUI source files change (eight added lines). No libtorrent or download logic changes.
+
+Source: `7a1a1841b67f7376497b3dcee59fa8977b7265cd`. [Windows EXE CI 52871732825](https://github.com/byronlai99/qBittorrent-Enhanced-Edition/actions/runs/52871732825) succeeded. Interactive UI and independent patch replay have not been verified.
