@@ -1721,7 +1721,7 @@ void MainWindow::handleUpdateCheckFinished(ProgramUpdater *updater, const bool i
         const QString content = updater->getNewContent();
         const QString msg {tr("A new version is available.") + u"<br/>"
             + tr("Do you want to download %1?%2").arg(newVersion, content) + u"<br/><br/>"
-            + u"<a href=\"https://www.qbittorrent.org/news\">%1</a>"_s.arg(tr("Open changelog..."))};
+            + u"<a href=\"https://github.com/byronlai99/qBittorrent-Enhanced-Edition/releases\">%1</a>"_s.arg(tr("Open changelog..."))};
         auto *msgBox = new QMessageBox {QMessageBox::Question, tr("qBittorrent Update Available"), msg
             , (QMessageBox::Yes | QMessageBox::No), this};
         msgBox->setAttribute(Qt::WA_DeleteOnClose);
@@ -1744,7 +1744,7 @@ void MainWindow::handleUpdateCheckFinished(ProgramUpdater *updater, const bool i
         {
             const QString nextUpdate = updater->getNextUpdate();
             auto *msgBox = new QMessageBox {QMessageBox::Information, u"qBittorrent"_s
-                , tr("No updates available.\nYou are already using the latest version.\n\n%1").arg(nextUpdate)
+                , (nextUpdate.isEmpty() ? tr("No updates available.\nYou are already using the latest version.") : nextUpdate)
                 , QMessageBox::Ok, this};
             msgBox->setAttribute(Qt::WA_DeleteOnClose);
             msgBox->setWindowModality(Qt::NonModal);

@@ -37,3 +37,7 @@ See [CI workflow templates](10-ci-optimization/README.md). Full workflow snapsho
 [Patch](../5.3.2/12-descending-first-sorting.patch) sets `Qt::InitialSortOrderRole` to `Qt::DescendingOrder` for every column in Torrents, Peers and Trackers. Switching columns starts descending; clicking the same column toggles the order. Existing comparison algorithms and saved sort state are unchanged. Only three GUI source files change (eight added lines). No libtorrent or download logic changes.
 
 Source: `7a1a1841b67f7376497b3dcee59fa8977b7265cd`. [Windows EXE CI 52871732825](https://github.com/byronlai99/qBittorrent-Enhanced-Edition/actions/runs/52871732825) succeeded. Interactive UI and independent patch replay have not been verified.
+
+## Module 13: Enhanced X update checker
+
+Checks the repository's GitHub latest stable release, compares numeric version and revision, and opens the release page. Current embedded release revision is 2 (publish as `532-r2`); increment `RELEASE_REVISION` for subsequent same-version releases. Compact tags use single-digit version components; use dotted tags for multi-digit components. No automatic installation. Build, UI and patch replay verification pending.

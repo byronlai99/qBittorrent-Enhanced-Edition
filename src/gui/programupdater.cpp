@@ -29,14 +29,11 @@
 
 #include "programupdater.h"
 
-#include <libtorrent/version.hpp>
-
-#include <QtCore/qconfig.h>
-#include <QtSystemDetection>
 #include <QDebug>
 #include <QDesktopServices>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRegularExpression>
-#include <QXmlStreamReader>
 
 #include "base/global.h"
 #include "base/net/downloadmanager.h"
@@ -46,34 +43,16 @@
 
 namespace
 {
-    bool isVersionMoreRecent(const QString &remoteVersion)
-    {
-        using Version = Utils::Version<4, 3>;
-
-        const auto newVersion = Version::fromString(remoteVersion);
-        if (!newVersion.isValid())
-            return false;
-
-        const Version currentVersion {QBT_VERSION_MAJOR, QBT_VERSION_MINOR, QBT_VERSION_BUGFIX, QBT_VERSION_BUILD};
-        if (newVersion == currentVersion)
-        {
-            const bool isDevVersion = QStringLiteral(QBT_VERSION_STATUS).contains(
-                QRegularExpression(u"(alpha|beta|rc)"_s));
-            if (isDevVersion)
-                return true;
-        }
-        return (newVersion > currentVersion);
-    }
+    // Enhanced X release revision, independent of the upstream/peer version.
+    constexpr int RELEASE_REVISION = 2;
 }
 
 void ProgramUpdater::checkForUpdates() const
 {
-    const auto RSS_URL = u"https://husky.moe/feedqBittorent.xml"_s;
-    // Don't change this User-Agent. In case our updater goes haywire,
-    // the filehost can identify it and contact us.
+    const auto url = u"https://api.github.com/repos/byronlai99/qBittorrent-Enhanced-Edition/releases/latest"_s;
     Net::DownloadManager::instance()->download(
-            Net::DownloadRequest(RSS_URL).userAgent(QStringLiteral("qBittorrent Enhanced/" QBT_VERSION_2 " ProgramUpdater (git.io/qbit)"))
-            , Preferences::instance()->useProxyForGeneralPurposes(), this, &ProgramUpdater::rssDownloadFinished);
+            Net::DownloadRequest(url).userAgent(QStringLiteral("qBittorrent Enhanced X/" QBT_VERSION_2))
+            , Preferences::instance()->useProxyForGeneralPurposes(), this, &ProgramUpdater::releaseDownloadFinished);
 }
 
 QString ProgramUpdater::getNewVersion() const
@@ -83,97 +62,52 @@ QString ProgramUpdater::getNewVersion() const
 
 QString ProgramUpdater::getNewContent() const
 {
-  return m_content;
+    return m_content;
 }
 
 QString ProgramUpdater::getNextUpdate() const
 {
-  return m_nextUpdate;
+    return m_nextUpdate;
 }
 
-void ProgramUpdater::rssDownloadFinished(const Net::DownloadResult &result)
+void ProgramUpdater::releaseDownloadFinished(const Net::DownloadResult &result)
 {
-    if (result.status != Net::DownloadStatus::Success)
+    m_newVersion.clear();
+    m_content.clear();
+    m_updateURL = QUrl {};
+    m_nextUpdate.clear();
+
+    if (result.status == Net::DownloadStatus::Success)
     {
-        qDebug() << "Downloading the new qBittorrent updates RSS failed:" << result.errorString;
-        emit updateCheckFinished();
-        return;
-    }
-
-    qDebug("Finished downloading the new qBittorrent updates RSS");
-
-    const auto getStringValue = [](QXmlStreamReader &xml) -> QString
-    {
-        xml.readNext();
-        return (xml.isCharacters() && !xml.isWhitespace())
-            ? xml.text().toString()
-            : QString {};
-    };
-
-#ifdef Q_OS_MACOS
-    const QString OS_TYPE = u"Mac OS X"_s;
-#elif defined(Q_OS_WIN)
-    const QString OS_TYPE = u"Windows x64"_s;
-#endif
-
-    bool inItem = false;
-    QString version;
-    QString content;
-    QString nextUpdate;
-    QString updateLink;
-    QString type;
-    QXmlStreamReader xml(result.data);
-
-    while (!xml.atEnd())
-    {
-        xml.readNext();
-
-        if (xml.isStartElement())
+        const auto release = QJsonDocument::fromJson(result.data).object();
+        const QString tag = release.value(u"tag_name"_s).toString();
+        // Compact tags support single-digit components; use dotted tags for future multi-digit versions.
+        const QRegularExpression pattern(u"^(?:v)?(\\d)\\.?(\\d)\\.?(\\d)(?:-r(\\d+))?$|^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-r(\\d+))?$"_s);
+        const auto match = pattern.match(tag);
+        if (match.hasMatch() && !release.value(u"draft"_s).toBool() && !release.value(u"prerelease"_s).toBool())
         {
-            if (xml.name() == u"item")
-                inItem = true;
-            else if (inItem && (xml.name() == u"link"))
-                updateLink = getStringValue(xml);
-            else if (inItem && (xml.name() == u"type"))
-                type = getStringValue(xml);
-            else if (inItem && (xml.name() == u"version"))
-                version = getStringValue(xml);
-            else if (inItem && (xml.name() == u"content"))
-                content = getStringValue(xml);
-            else if (inItem && (xml.name() == u"update"))
-                nextUpdate = getStringValue(xml);
-        }
-        else if (xml.isEndElement())
-        {
-            if (inItem && (xml.name() == u"item"))
+            const int offset = match.captured(1).isEmpty() ? 4 : 0;
+            bool revisionOk = true;
+            const QString revisionText = match.captured(offset + 4);
+            const int revision = revisionText.isEmpty() ? 0 : revisionText.toInt(&revisionOk);
+            using Version = Utils::Version<4, 3>;
+            const Version remote {match.captured(offset + 1).toInt(), match.captured(offset + 2).toInt(),
+                match.captured(offset + 3).toInt(), revision};
+            const Version current {QBT_VERSION_MAJOR, QBT_VERSION_MINOR, QBT_VERSION_BUGFIX, RELEASE_REVISION};
+            if (revisionOk && remote.isValid())
             {
-                if (type.compare(OS_TYPE, Qt::CaseInsensitive) == 0)
+                if (remote > current)
                 {
-                    qDebug("The last update available is %s", qUtf8Printable(version));
-                    if (!version.isEmpty())
-                    {
-                        qDebug("Detected version is %s", qUtf8Printable(version));
-                        if (isVersionMoreRecent(version))
-                        {
-                            m_newVersion = version;
-                            m_updateURL = updateLink;
-                            m_content = content;
-                        }
-                        m_nextUpdate = nextUpdate;
-                    }
-                    break;
+                    m_newVersion = tag;
+                    m_updateURL = QUrl(u"https://github.com/byronlai99/qBittorrent-Enhanced-Edition/releases/tag/"_s + tag);
                 }
-
-                inItem = false;
-                updateLink.clear();
-                type.clear();
-                version.clear();
-                content.clear();
-                nextUpdate.clear();
+                emit updateCheckFinished();
+                return;
             }
         }
     }
 
+    m_nextUpdate = tr("Unable to check Enhanced X releases.");
     emit updateCheckFinished();
 }
 
